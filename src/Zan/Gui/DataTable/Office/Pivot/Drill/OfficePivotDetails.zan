@@ -139,16 +139,20 @@ public class OfficePivotDetails : DataTableControl {
         // 从各级原始标签取值，不能拆分显示用的 band，也不能以文字“总计”判定汇总。
         List<int> fields = new List<int>();
         List<string> labelsToMatch = new List<string>();
-        if (!snapshot.At(row, 0).isTotal) {
+        var rowHead = snapshot.At(row, 0);
+        if (rowHead != null && !rowHead.isTotal) {
             for (int i = 0; i < pt.rowFields.Count; i = i + 1) {
+                var rc = snapshot.At(row, i);
                 fields.Add(pt.rowFields[i]);
-                labelsToMatch.Add(snapshot.At(row, i).textVal);
+                labelsToMatch.Add(rc != null ? rc.textVal : "");
             }
         }
-        if (!snapshot.At(0, first).isTotal) {
+        var colHead = snapshot.At(0, first);
+        if (colHead != null && !colHead.isTotal) {
             for (int i = 0; i < pt.colFields.Count; i = i + 1) {
+                var cc = snapshot.At(i, first);
                 fields.Add(pt.colFields[i]);
-                labelsToMatch.Add(snapshot.At(i, first).textVal);
+                labelsToMatch.Add(cc != null ? cc.textVal : "");
             }
         }
         return PivotRecordScan.Details(this.table.detail.PivotSheet(), pt, fields, labelsToMatch);

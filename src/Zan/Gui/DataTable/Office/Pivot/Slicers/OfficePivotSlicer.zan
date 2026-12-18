@@ -200,6 +200,7 @@ public class OfficePivotSlicer : Flex {
         if (this.sheet == null) { this.Status.Text.Set("工作表不可用"); return; }
         this.revision = this.sheet.Revision();
         PivotTableDef primary = this.tables[0].GetPivotDefinition();
+        if (primary == null) { this.Status.Text.Set("透视表定义不可用"); return; }
         foreach (OfficePivotTable table in this.tables) {
             if (!this.Compatible(primary, table.GetPivotDefinition())) { this.Status.Text.Set("请检查联动范围、字段和分组"); return; }
         }
