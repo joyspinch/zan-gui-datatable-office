@@ -7,6 +7,7 @@ using Zan.Xlsx.Paging;
 namespace Zan.Gui.DataTable.Office.Paging;
 
 // 线程仅持有独占读者与查询副本。即使宿主在任务中途解除绑定，读句柄也由线程自行关闭。
+[ThreadSafe]
 internal class PagedOrderJob {
     internal BackgroundOrderPlan plan;
     internal AtomicInt done = new AtomicInt(0);
