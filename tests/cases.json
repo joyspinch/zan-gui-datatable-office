@@ -1,0 +1,17 @@
+{
+  "conformance_gui_datatable_office": {
+    "env": {
+      "ZAN_RT_HARD": "1"
+    },
+    "flags": [
+      "--subsystem",
+      "console",
+      "-g",
+      "--check-leaks",
+      "--arc-guard",
+      "--strict-runtime"
+    ],
+    "out": "tests/gui/datatable_office_test.out",
+    "src": "tests/gui/datatable_office_test.zan"
+  }
+}
