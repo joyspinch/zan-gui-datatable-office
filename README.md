@@ -4,11 +4,11 @@
 
 ## 批量读入报表
 
-使用 `Zan.Xlsx` 的 [XlsxRowReader.ReadFile](../Zan.Xlsx/docs/API.md#逐行读取) 可按行处理 `TableReport.SaveXlsx` 生成的文件。列索引对应导出时的可见列顺序，空列保留位置。表头、小计和明细都会交付，调用方可根据报表布局和 `row.outlineLevel` 选择所需的行。用固定批次写入数据源，等文件读取成功后提交，再刷新表格。绑定完整工作簿或保留所有行会额外占用内存。
+使用 `Zan.Xlsx` 的 `XlsxRowReader.ReadFile` (`github:joyspinch/zan-xlsx`: `docs/API.md#逐行读取`) 可按行处理 `TableReport.SaveXlsx` 生成的文件。列索引对应导出时的可见列顺序，空列保留位置。表头、小计和明细都会交付，调用方可根据报表布局和 `row.outlineLevel` 选择所需的行。用固定批次写入数据源，等文件读取成功后提交，再刷新表格。绑定完整工作簿或保留所有行会额外占用内存。
 
 ## 大文件按需浏览和编辑
 
-需要反复跳行时可绑定 [PagedSheet](../Zan.Xlsx/docs/API.md#按需读取和编辑单表值)。打开阶段先顺序读完选中工作表并建立临时索引。交互界面可直接使用[后台打开](#后台打开)。下面跳过第一行表头，`columns` 按原工作表列号排列。
+需要反复跳行时可绑定 `PagedSheet` (`github:joyspinch/zan-xlsx`: `docs/API.md#按需读取和编辑单表值`)。打开阶段先顺序读完选中工作表并建立临时索引。交互界面可直接使用[后台打开](#后台打开)。下面跳过第一行表头，`columns` 按原工作表列号排列。
 
 ```zan
 using Zan.Gui.DataTable;
@@ -80,9 +80,9 @@ DataTable.SortBy(table.state, 1, 2);
 - 保留旧视图会同时占用新旧两份结果所需的内存。旧行序直接复用原列表，工作线程另建新行序。百万行的旧行号约占 4 MiB，分组和统计还会占用额外内存。
 - 含表格公式列、树、主从详情、按选择计数、自定义汇总回调的视图沿用同步路径。不同分组的对象存储和折叠投影仍有开销。后台线程和界面线程各自独占一个快照实例。
 
-[排序基准](../../tests/perf/gui/datatable_paged_order.zan) 用 `generate <新路径>` 生成百万行双列文件，再用 `paged`、`memory`、`group`、`async` 或 `async-group` 加同一路径运行。各模式逐行校验，分组模式检查 16 个组内的降序结果。异步模式用 `OpenAsync` 打开，检查预览增长、首尾值、全选范围和首次排序期间的连续显示。`firstPreviewMs` 记录首次读到预览值的时间，`previews` 和 `previewRows` 记录接收次数及最后一次预览的行数。降序完成后再切到升序，每次轮询都从上一版视图跳行读取文本，交付后对比全部行号。`maxReadMs` 记录单次最长跳读，`refreshMs` 包含等待和跳读。基准分开报告打开调用、初次 `EnsureInit`、打开至交接、最长打开轮询、排序提交、排序至完成、最长排序轮询以及空选表头与末行单选耗时。异步总耗时包含轮询等待。进程峰值由外部采集。基准未创建窗口，耗时不包含绘制。
+`排序基准` (`github:joyspinch/zan-lang`: `tests/perf/gui/datatable_paged_order.zan`) 用 `generate <新路径>` 生成百万行双列文件，再用 `paged`、`memory`、`group`、`async` 或 `async-group` 加同一路径运行。各模式逐行校验，分组模式检查 16 个组内的降序结果。异步模式用 `OpenAsync` 打开，检查预览增长、首尾值、全选范围和首次排序期间的连续显示。`firstPreviewMs` 记录首次读到预览值的时间，`previews` 和 `previewRows` 记录接收次数及最后一次预览的行数。降序完成后再切到升序，每次轮询都从上一版视图跳行读取文本，交付后对比全部行号。`maxReadMs` 记录单次最长跳读，`refreshMs` 包含等待和跳读。基准分开报告打开调用、初次 `EnsureInit`、打开至交接、最长打开轮询、排序提交、排序至完成、最长排序轮询以及空选表头与末行单选耗时。异步总耗时包含轮询等待。进程峰值由外部采集。基准未创建窗口，耗时不包含绘制。
 
-[分页基准](../../tests/perf/gui/datatable_paged_sheet.zan) 接受行数和一个空闲文件路径，生成四列数据，每行包含唯一订单号。测试编辑首尾行、随机跳行一万次、另存及逐行校验。运行 `100000` 和 `1000000` 两组时应分别启动进程，使用不同路径。峰值包含生成、导入和另存回读，未创建窗口或表格视图索引。
+`分页基准` (`github:joyspinch/zan-lang`: `tests/perf/gui/datatable_paged_sheet.zan`) 接受行数和一个空闲文件路径，生成四列数据，每行包含唯一订单号。测试编辑首尾行、随机跳行一万次、另存及逐行校验。运行 `100000` 和 `1000000` 两组时应分别启动进程，使用不同路径。峰值包含生成、导入和另存回读，未创建窗口或表格视图索引。
 
 ## 绑定协作表格
 
@@ -102,9 +102,9 @@ DataTableControl table = new DataTableControl(columns, source);
 
 本地和协同工作簿都保留可编辑的行与单元格，内存随实际占用增长。逐行处理文件时，可以用 `XlsxRowReader.ReadFile` 分批消费数据，输出分组报表可直接调用 `TableReport.SaveXlsx`。需要遍历已加载的工作簿时，使用 `Row.CellCount`、`GetCell` 和 `CopyColumnIndexes`，直接读取兼容属性 `row.cells` 会让该行分配字典。
 
-[工作簿内存基准](../../tests/perf/gui/datatable_workbook_memory.zan) 接受行数、列数及可选的新文件路径。分别用 `1000000 2` 和 `125000 16` 独立运行，对比同为 200 万格时的进程峰值工作集。使用 `100000 4 _scratch/roundtrip.xlsx` 还会保存工作簿并逐行核对文件中的值。回读时源工作簿仍驻留内存，第一列交替使用两个字符串，其他列为数字。大量唯一文本会额外占用字符串池。
+`工作簿内存基准` (`github:joyspinch/zan-lang`: `tests/perf/gui/datatable_workbook_memory.zan`) 接受行数、列数及可选的新文件路径。分别用 `1000000 2` 和 `125000 16` 独立运行，对比同为 200 万格时的进程峰值工作集。使用 `100000 4 _scratch/roundtrip.xlsx` 还会保存工作簿并逐行核对文件中的值。回读时源工作簿仍驻留内存，第一列交替使用两个字符串，其他列为数字。大量唯一文本会额外占用字符串池。
 
-`CollabSheetSource` 通过 `CollabClientSession.SubmitLocalOp` 提交单格 `xlsx.set_cell` 或批量 `xlsx.set_cells`，本地接受后由原会话排队、发送和处理服务端确认。宿主通过 `Zan.Office.Collab.Net` 管理传输连接和重连。在启动传输前调用 `session.AttachOutbox(store)` 可启用[重启后恢复待发编辑](../Zan.Office.Collab/README.md#重启后恢复待发编辑)，首次入房完成后再启用表格编辑。控件在窗口事件循环结束时检查数据变更和拒绝，准备帧时也会检查。会话回调和源读取应在同一线程串行执行。复制和导出要求用户拥有导出权限。
+`CollabSheetSource` 通过 `CollabClientSession.SubmitLocalOp` 提交单格 `xlsx.set_cell` 或批量 `xlsx.set_cells`，本地接受后由原会话排队、发送和处理服务端确认。宿主通过 `Zan.Office.Collab.Net` 管理传输连接和重连。在启动传输前调用 `session.AttachOutbox(store)` 可启用`重启后恢复待发编辑` (`github:joyspinch/zan-office-collab`: `README.md#重启后恢复待发编辑`)，首次入房完成后再启用表格编辑。控件在窗口事件循环结束时检查数据变更和拒绝，准备帧时也会检查。会话回调和源读取应在同一线程串行执行。复制和导出要求用户拥有导出权限。
 
 使用 `InMemoryCollabBus` 时，`CollabServerRoom` 可以在同一次调用中确认或拒绝编辑，拒绝的操作不会进入表格撤销历史。WebSocket 连接上的确认通常稍后到达，宿主可读取 `pendingQueue`、`rejectCount` 与 `lastError` 提示同步状态。表格撤销会作为新的反向修改提交给会话，同一操作只应由一个撤销入口处理。
 
@@ -231,7 +231,7 @@ if (view.PivotError != "") { throw new Exception(view.PivotError); }
 
 等待只检查当前批次，返回 `true` 表示可以继续推进，最终结果仍由 `Poll…` 发布。超时返回 `false`，操作继续执行，传入零只检查状态。底层 `PivotCalculation` 和 `PivotRecordScan` 也提供 `WaitForBatch(timeoutMs)`、`Batches` 和 `WorkerStarts`。宿主在取消 `PivotCalculation` 后继续调用 `Advance` 至返回 `true`，可再次 `Begin`，已取消的部分结果不会进入下次汇总。
 
-[百万行基准](../../tests/perf/gui/datatable_pivot_million.zan) 使用两列真实工作表，校验分组求和、50 万条下钻明细以及末尾唯一候选。`--paged <新文件路径>` 先流式生成相同的两列 XLSX，打开分页快照后执行相同校验，再修改第一条数据并检查仅重扫 511 条记录、复用 1,953 个块。默认使用内存工作簿，按批完成通知推进，加 `--poll` 则在每次轮询前调用 `Thread.Sleep(1)`，实际等待时间受系统调度影响。输出提交耗时、最长单次宿主处理耗时、端到端耗时、汇总批数和线程启动次数，并单独记录明细首次生成显示模型的耗时。该基准不包含窗口绘制，进程峰值内存由测试宿主采集。
+`百万行基准` (`github:joyspinch/zan-lang`: `tests/perf/gui/datatable_pivot_million.zan`) 使用两列真实工作表，校验分组求和、50 万条下钻明细以及末尾唯一候选。`--paged <新文件路径>` 先流式生成相同的两列 XLSX，打开分页快照后执行相同校验，再修改第一条数据并检查仅重扫 511 条记录、复用 1,953 个块。默认使用内存工作簿，按批完成通知推进，加 `--poll` 则在每次轮询前调用 `Thread.Sleep(1)`，实际等待时间受系统调度影响。输出提交耗时、最长单次宿主处理耗时、端到端耗时、汇总批数和线程启动次数，并单独记录明细首次生成显示模型的耗时。该基准不包含窗口绘制，进程峰值内存由测试宿主采集。
 
 ### 批量写入
 
@@ -271,7 +271,7 @@ DataTable.PollSource(table.state, source);
 
 同一张表只收到 `xlsx.set_cell` 和 `xlsx.set_cells` 时，表格保留编辑草稿和撤销历史。其他人修改了正在编辑的格子时，提交会复核原值，保留草稿并设置 `st.editRejected`。收到新快照、结构变化、换表或服务端拒绝时，表格结束编辑并清空旧的撤销历史，避免写到错误的坐标。
 
-[双客户端回环测试](../../tests/perf/gui/datatable_collab.zan) 在本机启动 `CollabWsServer` 和两个 `WsCollabTransport`，覆盖首次同步、在线修改、离线排队、重连补交和反向修改。随后两个客户端从同一版本各写一个不同的单元格，连续 24 轮。每轮校验服务器版本、两端待确认队列和两份工作簿的值，两端分别撤销后，再进行 24 轮同格并发写入，逐轮核对双方公式结果，最后由写入生效的一方撤销，验证恢复的是另一方的值。运行时需允许本机回环通信。该测试验证双端同步，不代表公网延迟或多用户容量。最后的批量编辑与撤销各占一个版本，测试核对两端公式结果依次为 113、143、113。
+`双客户端回环测试` (`github:joyspinch/zan-lang`: `tests/perf/gui/datatable_collab.zan`) 在本机启动 `CollabWsServer` 和两个 `WsCollabTransport`，覆盖首次同步、在线修改、离线排队、重连补交和反向修改。随后两个客户端从同一版本各写一个不同的单元格，连续 24 轮。每轮校验服务器版本、两端待确认队列和两份工作簿的值，两端分别撤销后，再进行 24 轮同格并发写入，逐轮核对双方公式结果，最后由写入生效的一方撤销，验证恢复的是另一方的值。运行时需允许本机回环通信。该测试验证双端同步，不代表公网延迟或多用户容量。最后的批量编辑与撤销各占一个版本，测试核对两端公式结果依次为 113、143、113。
 
 ## 输出分组报表
 
@@ -288,7 +288,7 @@ bool saved = TableReport.SaveXlsx(table.state, columns, source, "orders.xlsx", n
 
 需要继续编辑或打印时使用 `TableReport.Create` 构造完整的内存工作簿，可交给 `TablePrint.SavePdf` 或 `TableReport.SaveXlsx(book, path, expected, out error)`。两种报表出口都保留可见列、左冻结列、分组大纲和折叠状态，Excel 大纲最多七层，组小计在明细下方。小计与总计使用表格的格式化文案，普通数字和布尔明细写为原生值。
 
-[导出基准](../../tests/perf/gui/datatable_report_export.zan) 使用按需生成的 16 列数据，第一列为分组键，其余每格文本不同。分组完成后等待 300 毫秒供外部采样工作集，再计时保存。`direct` 直接写出，`version` 同时计算文件版本摘要，`model` 先建完整报表。每次运行使用新路径。
+`导出基准` (`github:joyspinch/zan-lang`: `tests/perf/gui/datatable_report_export.zan`) 使用按需生成的 16 列数据，第一列为分组键，其余每格文本不同。分组完成后等待 300 毫秒供外部采样工作集，再计时保存。`direct` 直接写出，`version` 同时计算文件版本摘要，`model` 先建完整报表。每次运行使用新路径。
 
 ```powershell
 build/zanc.exe tests/perf/gui/datatable_report_export.zan --auto-stdlib --package-project . --subsystem console --publish -o _scratch/report.exe
@@ -297,4 +297,4 @@ _scratch/report.exe model 62500 _scratch/model.xlsx
 _scratch/report.exe version 62500 _scratch/version.xlsx
 ```
 
-完整示例与回归用例见 [datatable_office_test.zan](../../tests/gui/datatable_office_test.zan)。
+完整示例与回归用例见 `datatable_office_test.zan` (`github:joyspinch/zan-lang`: `tests/gui/datatable_office_test.zan`)。

@@ -5,13 +5,14 @@ description = "DataTable adapters for Office workbooks, collaborative editing, X
 author = "Zan Team"
 license = "MIT"
 catalog = "Zan.Gui.DataTable.Office"
+capabilities = ["Clipboard", "File", "Native", "Net", "Process", "Registry"]
 
 [dependencies]
-Zan.Gui = "^1.0.0"
-Zan.Gui.DataTable = "^1.0.0"
-Zan.Json = "^1.0.0"
-Zan.Office.Collab = "^1.0.0"
-Zan.Office.Core = "^1.0.0"
-Zan.Office.Format = "^1.0.0"
-Zan.Office.Pdf = "^1.0.0"
-Zan.Xlsx = "^1.0.0"
+Zan.Gui = { version = "^1.0.0", source = "github:joyspinch/zan-gui#main" }
+Zan.Gui.DataTable = { version = "^1.0.0", source = "github:joyspinch/zan-gui-datatable#main" }
+Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
+Zan.Office.Collab = { version = "^1.0.0", source = "github:joyspinch/zan-office-collab#main" }
+Zan.Office.Core = { version = "^1.0.0", source = "github:joyspinch/zan-office-core#main" }
+Zan.Office.Format = { version = "^1.0.0", source = "github:joyspinch/zan-office-format#main" }
+Zan.Office.Pdf = { version = "^1.0.0", source = "github:joyspinch/zan-office-pdf#main" }
+Zan.Xlsx = { version = "^1.0.0", source = "github:joyspinch/zan-xlsx#main" }
