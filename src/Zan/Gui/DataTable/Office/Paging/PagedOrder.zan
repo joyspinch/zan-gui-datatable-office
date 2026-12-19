@@ -211,6 +211,20 @@ internal class PagedOrder {
         }
     }
 
+    private OrderFile MergePass(OrderFile input) {
+        OrderFile output = new OrderFile();
+        try {
+            for (int i = 0; i < input.runs.Count; i += this.fanIn) {
+                this.Merge(input, i, Math.Min(input.runs.Count, i + this.fanIn), output, null);
+            }
+            output.Flush();
+            return output;
+        } catch (Exception ex) {
+            output.Dispose();
+            throw ex;
+        }
+    }
+
     internal List<int> Execute(DataSource src, List<int> rows, out List<int> boundaries) {
         boundaries = null;
         OrderFile input = new OrderFile();
@@ -218,16 +232,9 @@ internal class PagedOrder {
             List<int> sorted = new List<int>();
             this.Generate(src, rows, input, sorted);
             while (input.runs.Count > this.fanIn) {
-                OrderFile output = new OrderFile();
-                try {
-                    for (int i = 0; i < input.runs.Count; i += this.fanIn) {
-                        this.Merge(input, i, Math.Min(input.runs.Count, i + this.fanIn), output, null);
-                    }
-                    output.Flush();
-                    input.Dispose();
-                    input = output;
-                    output = null;
-                } finally { if (output != null) { output.Dispose(); } }
+                OrderFile next = this.MergePass(input);
+                input.Dispose();
+                input = next;
             }
             if (input.runs.Count > 0) { this.Merge(input, 0, input.runs.Count, null, sorted); }
             if (this.ends != null) { this.ends.Add(sorted.Count); }

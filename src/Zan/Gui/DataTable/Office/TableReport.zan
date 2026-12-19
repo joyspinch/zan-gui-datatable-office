@@ -191,9 +191,13 @@ public static class TableReport {
         }
         XlsxWriter writer = new XlsxWriter();
         bool saved = writer.SaveRowsFile(output.book, path, expected, output.count, output.visible.Count, (XlsxRowWriter rows) => {
-            output.stream = rows;
-            if (!TableReport.WriteRows(output, st, cols, src)) {
-                throw new IOException(DataTable.T("Report changed or unavailable", "报表已变更或数据不可用"));
+            try {
+                output.stream = rows;
+                if (!TableReport.WriteRows(output, st, cols, src)) {
+                    rows.Abort(DataTable.T("Report changed or unavailable", "报表已变更或数据不可用"));
+                }
+            } catch (Exception ex) {
+                rows.Abort(ex.Message);
             }
         });
         error = writer.error;
