@@ -5,7 +5,7 @@ description = "DataTable adapters for Office workbooks, collaborative editing, X
 author = "Zan Team"
 license = "MIT"
 catalog = "Zan.Gui.DataTable.Office"
-capabilities = ["Clipboard", "File", "Native", "Net", "Process", "Registry"]
+capabilities = ["Clipboard", "File", "Native", "Net"]
 
 [dependencies]
 Zan.Gui = { version = "^1.0.0", source = "github:joyspinch/zan-gui#main" }
