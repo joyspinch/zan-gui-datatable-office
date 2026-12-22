@@ -17,6 +17,8 @@ internal class ReportOutput {
     internal int header;
     internal int subtotal;
     internal int count;
+    internal int frozenStyleCount;
+    internal bool hasCf;
     private int row;
     private int col;
 
@@ -49,6 +51,482 @@ public static class TableReport {
         return book.styles.Intern(style);
     }
 
+    static Argb PackedToOfficeArgb(int packed, bool isBg, int baseR, int baseG, int baseB) {
+        if (packed == 0) { return Argb.None(); }
+        int a = (packed >> 24) & 255;
+        int r = (packed >> 16) & 255;
+        int g = (packed >> 8) & 255;
+        int b = packed & 255;
+        if (isBg && a > 0 && a < 255) {
+            r = (r * a + baseR * (255 - a) + 127) / 255;
+            g = (g * a + baseG * (255 - a) + 127) / 255;
+            b = (b * a + baseB * (255 - a) + 127) / 255;
+        }
+        return Argb.FromRgb(r, g, b);
+    }
+
+    public static int QuantizeChannel64(int c) {
+        if (c <= 0) { return 0; }
+        if (c >= 255) { return 255; }
+        int step = (c * 63 + 127) / 255;
+        return (step * 255 + 31) / 63;
+    }
+
+    public static int QuantizePackedRgb64(int packed) {
+        if (packed == 0) { return 0; }
+        int hi = packed & -16777216;
+        int r = TableReport.QuantizeChannel64((packed >> 16) & 255);
+        int g = TableReport.QuantizeChannel64((packed >> 8) & 255);
+        int b = TableReport.QuantizeChannel64(packed & 255);
+        return hi | (r << 16) | (g << 8) | b;
+    }
+
+    static int BakeCfStyle(ReportOutput output, int baseStyleId, int cfFg, int cfBg, int baseR, int baseG, int baseB) {
+        return TableReport.BakeCfStyleEx(output, baseStyleId, cfFg, cfBg, false, false, false, 0, false, baseR, baseG, baseB);
+    }
+
+    static int BakeCfStyleEx(ReportOutput output, int baseStyleId, int cfFg, int cfBg,
+                             bool bold, bool italic, bool strikeout, int borderMode, bool isColorScale,
+                             int baseR, int baseG, int baseB) {
+        if (cfFg == 0 && cfBg == 0 && !bold && !italic && !strikeout && borderMode == 0) { return baseStyleId; }
+        Workbook book = output.book;
+        if (output.stream != null && output.frozenStyleCount > 0 && book.styles.Count >= 4096) {
+            // 流式阶段不允许扩容 styles 表，仅允许命中已预注册的样式
+        }
+        CellStyle baseStyle = book.styles.Get(baseStyleId);
+        CellStyle cloned = baseStyle != null ? baseStyle.Clone() : new CellStyle();
+        int effBg = (isColorScale && cfBg != 0) ? TableReport.QuantizePackedRgb64(cfBg) : cfBg;
+        if (cfFg != 0) {
+            cloned.fontColor = TableReport.PackedToOfficeArgb(cfFg, false, baseR, baseG, baseB);
+        }
+        if (effBg != 0) {
+            cloned.fillColor = TableReport.PackedToOfficeArgb(effBg, true, baseR, baseG, baseB);
+        }
+        if (bold) { cloned.bold = true; }
+        if (italic) { cloned.italic = true; }
+        if (strikeout) { cloned.strikeout = true; }
+        if (borderMode == 1) {
+            Argb bc = cfFg != 0 ? TableReport.PackedToOfficeArgb(cfFg, false, baseR, baseG, baseB) : Argb.FromRgb(46, 106, 219);
+            cloned.borderLeft = BorderStyle.Medium;
+            cloned.borderLeftColor = bc;
+        } else if (borderMode == 2) {
+            Argb bc = cfFg != 0 ? TableReport.PackedToOfficeArgb(cfFg, false, baseR, baseG, baseB) : Argb.FromRgb(46, 106, 219);
+            cloned.borderLeft = BorderStyle.Thin;
+            cloned.borderLeftColor = bc;
+            cloned.borderRight = BorderStyle.Thin;
+            cloned.borderRightColor = bc;
+            cloned.borderTop = BorderStyle.Thin;
+            cloned.borderTopColor = bc;
+            cloned.borderBottom = BorderStyle.Thin;
+            cloned.borderBottomColor = bc;
+        }
+        int id = book.styles.Intern(cloned);
+        if (output.stream != null && output.frozenStyleCount > 0 && id >= output.frozenStyleCount) {
+            book.styles.DiscardUncommitted(output.frozenStyleCount);
+            return baseStyleId;
+        }
+        return id;
+    }
+
+    static void AddUniqueInt(List<int> list, int val) {
+        for (int i = 0; i < list.Count; i = i + 1) {
+            if (list[i] == val) { return; }
+        }
+        list.Add(val);
+    }
+
+    // 在 SaveRowsFile 冻结 styles.xml 前预先注册所有条件格式烘焙样式（离散高亮规则零单元格回读；色阶按序预热并限制样式表上限）。
+    static void PreInternCfStyles(ReportOutput output, DataTableState st, List<DataColumn> cols, DataSource src) {
+        List<int> visible = output.visible;
+        List<int> rowFgs = new List<int>(); rowFgs.Add(0);
+        List<int> rowBgs = new List<int>(); rowBgs.Add(0);
+        bool hasColorScale = false;
+        bool hasDecorated = false;
+
+        for (int c = 0; c < cols.Count; c = c + 1) {
+            ColumnCfRule pr = DataTable.CfEffectiveRule(st, cols[c], c);
+            if (pr != null && !pr.off && !pr.paused && pr.mode != 0) {
+                if (pr.bold || pr.italic || pr.strikeout || pr.borderMode != 0) { hasDecorated = true; }
+                if (pr.mode == 2) { hasColorScale = true; }
+                else if (pr.applyToRow && pr.mode >= 3 && pr.mode <= 14) {
+                    int fg = 0; int bg = 0;
+                    DataTable.CfResolveStyle(pr.stylePreset, pr.color, pr.bgColor, out fg, out bg);
+                    TableReport.AddUniqueInt(rowFgs, fg);
+                    TableReport.AddUniqueInt(rowBgs, bg);
+                }
+            }
+            if (st.cfExtraRules != null) {
+                for (int ei = 0; ei < st.cfExtraRules.Count; ei = ei + 1) {
+                    ColumnCfRule er = st.cfExtraRules[ei];
+                    if (er == null || er.off || er.paused || er.mode == 0 || er.column != c) { continue; }
+                    if (er.bold || er.italic || er.strikeout || er.borderMode != 0) { hasDecorated = true; }
+                    if (er.mode == 2) { hasColorScale = true; }
+                    else if (er.applyToRow && er.mode >= 3 && er.mode <= 14) {
+                        int fg = 0; int bg = 0;
+                        DataTable.CfResolveStyle(er.stylePreset, er.color, er.bgColor, out fg, out bg);
+                        TableReport.AddUniqueInt(rowFgs, fg);
+                        TableReport.AddUniqueInt(rowBgs, bg);
+                    }
+                }
+            }
+        }
+
+        for (int p = 0; p < visible.Count; p = p + 1) {
+            int c = visible[p];
+            List<int> cellFgs = new List<int>();
+            List<int> cellBgs = new List<int>();
+            for (int i = 0; i < rowFgs.Count; i = i + 1) { cellFgs.Add(rowFgs[i]); }
+            for (int i = 0; i < rowBgs.Count; i = i + 1) { cellBgs.Add(rowBgs[i]); }
+            List<int> grpFgs = new List<int>(); grpFgs.Add(0);
+            List<int> grpBgs = new List<int>(); grpBgs.Add(0);
+
+            ColumnCfRule pr = DataTable.CfEffectiveRule(st, cols[c], c);
+            if (pr != null && !pr.off && !pr.paused && pr.mode >= 3 && pr.mode <= 14) {
+                int fg = 0; int bg = 0;
+                DataTable.CfResolveStyle(pr.stylePreset, pr.color, pr.bgColor, out fg, out bg);
+                TableReport.AddUniqueInt(cellFgs, fg);
+                TableReport.AddUniqueInt(cellBgs, bg);
+                if (pr.applyToGroup) {
+                    TableReport.AddUniqueInt(grpFgs, fg);
+                    TableReport.AddUniqueInt(grpBgs, bg);
+                }
+            }
+            if (st.cfExtraRules != null) {
+                for (int ei = 0; ei < st.cfExtraRules.Count; ei = ei + 1) {
+                    ColumnCfRule er = st.cfExtraRules[ei];
+                    if (er == null || er.off || er.paused || er.column != c || er.mode < 3 || er.mode > 14) { continue; }
+                    int fg = 0; int bg = 0;
+                    DataTable.CfResolveStyle(er.stylePreset, er.color, er.bgColor, out fg, out bg);
+                    TableReport.AddUniqueInt(cellFgs, fg);
+                    TableReport.AddUniqueInt(cellBgs, bg);
+                    if (er.applyToGroup) {
+                        TableReport.AddUniqueInt(grpFgs, fg);
+                        TableReport.AddUniqueInt(grpBgs, bg);
+                    }
+                }
+            }
+
+            int baseSid = output.styles[p];
+            for (int fi = 0; fi < cellFgs.Count; fi = fi + 1) {
+                for (int bi = 0; bi < cellBgs.Count; bi = bi + 1) {
+                    if (cellFgs[fi] != 0 || cellBgs[bi] != 0) {
+                        TableReport.BakeCfStyle(output, baseSid, cellFgs[fi], cellBgs[bi], 255, 255, 255);
+                    }
+                }
+            }
+            for (int fi = 0; fi < grpFgs.Count; fi = fi + 1) {
+                for (int bi = 0; bi < grpBgs.Count; bi = bi + 1) {
+                    if (grpFgs[fi] != 0 || grpBgs[bi] != 0) {
+                        TableReport.BakeCfStyle(output, output.subtotal, grpFgs[fi], grpBgs[bi], 226, 237, 248);
+                    }
+                }
+            }
+        }
+
+        if ((hasColorScale || hasDecorated) && output.book.styles.Count < 4096) {
+            for (int i = 0; i < st.order.Count && output.book.styles.Count < 4096; i = i + 1) {
+                int rowIdx = st.order[i];
+                int rowBg = 0; int rowFg = 0;
+                bool rowBold = false; bool rowItalic = false; bool rowStrike = false; int rowBorder = 0;
+                DataTable.CfEvaluateRowStyleEx(st, cols, src, rowIdx, out rowBg, out rowFg, out rowBold, out rowItalic, out rowStrike, out rowBorder);
+                for (int p = 0; p < visible.Count && output.book.styles.Count < 4096; p = p + 1) {
+                    int colIdx = visible[p];
+                    if (!src.CellReady(rowIdx, colIdx)) { continue; }
+                    int cFg = 0; int cBg = 0;
+                    bool cBold = false; bool cItalic = false; bool cStrike = false; int cBorder = 0; bool cScale = false;
+                    DataTable.CfEvaluateColumnCellStyleEx(st, cols, src, rowIdx, colIdx, out cFg, out cBg, out cBold, out cItalic, out cStrike, out cBorder, out cScale);
+                    int effFg = cFg != 0 ? cFg : rowFg;
+                    int effBg = cBg != 0 ? cBg : rowBg;
+                    bool effBold = cBold || rowBold;
+                    bool effItalic = cItalic || rowItalic;
+                    bool effStrike = cStrike || rowStrike;
+                    int effBorder = cBorder != 0 ? cBorder : rowBorder;
+                    bool effScale = cBg != 0 && cScale;
+                    if (effFg != 0 || effBg != 0 || effBold || effItalic || effStrike || effBorder != 0) {
+                        TableReport.BakeCfStyleEx(output, output.styles[p], effFg, effBg, effBold, effItalic, effStrike, effBorder, effScale, 255, 255, 255);
+                    }
+                }
+            }
+            for (int gi = 0; gi < st.groups.Count && output.book.styles.Count < 4096; gi = gi + 1) {
+                GroupRow grp = st.groups[gi];
+                if (TableReport.SkipSubtotal(st, grp)) { continue; }
+                for (int p = 0; p < visible.Count; p = p + 1) {
+                    int c = visible[p];
+                    if (c < grp.aggregates.Count && grp.aggregates[c] != null && grp.aggregates[c].text != "") {
+                        int sFg = 0; int sBg = 0;
+                        if (DataTable.CfEvaluateSummaryStyle(st, cols, c, grp, grp.aggregates[c].text, out sFg, out sBg)) {
+                            TableReport.BakeCfStyle(output, output.subtotal, sFg, sBg, 226, 237, 248);
+                        }
+                    }
+                }
+            }
+            if (st.showSummary && output.book.styles.Count < 4096) {
+                for (int p = 0; p < visible.Count; p = p + 1) {
+                    int c = visible[p];
+                    string sTxt = st.summaryText[c];
+                    if (sTxt != "") {
+                        int sFg = 0; int sBg = 0;
+                        if (DataTable.CfEvaluateSummaryStyle(st, cols, c, null, sTxt, out sFg, out sBg)) {
+                            TableReport.BakeCfStyle(output, output.subtotal, sFg, sBg, 226, 237, 248);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static string OfficeIconSetStyle(int iconSet) {
+        if (iconSet == 0 || iconSet == 1) { return "3Arrows"; }
+        if (iconSet == 2) { return "3TrafficLights1"; }
+        if (iconSet == 3) { return "3Flags"; }
+        if (iconSet == 4) { return "3Symbols"; }
+        if (iconSet == 5) { return "4TrafficLights"; }
+        if (iconSet == 6) { return "5Rating"; }
+        return "5Quarters";
+    }
+
+    static string RealLit(double v) {
+        if (v != v) { return "0"; }
+        long whole = (long)v;
+        if ((double)whole == v && v >= -9007199254740991.0 && v <= 9007199254740991.0) {
+            return Convert.ToString(whole);
+        }
+        return Convert.ToString(v);
+    }
+
+    static string StrLit(string s) {
+        string t = s != null ? s : "";
+        return "\"" + t.Replace("\"", "\"\"") + "\"";
+    }
+
+    // 在 Prepare 阶段预先挂载 Sheet.condFormats，保证 SaveRowsFile 流式写盘前 CollectAllDxfs 完整采集全部 <dxf>。
+    static bool PopulateSheetCondFormats(Sheet sh, DataTableState st, List<DataColumn> cols,
+                                         List<int> visible, int totalRowCount) {
+        if (sh == null || st == null || cols == null || visible == null || visible.Count == 0) { return false; }
+        List<ColumnCfRule> activeRules = new List<ColumnCfRule>();
+        for (int c = 0; c < cols.Count; c = c + 1) {
+            ColumnCfRule pr = DataTable.CfEffectiveRule(st, cols[c], c);
+            if (pr != null && !pr.off && !pr.paused && pr.mode != 0) {
+                pr.column = c;
+                activeRules.Add(pr);
+            }
+            if (st.cfExtraRules != null) {
+                for (int ei = 0; ei < st.cfExtraRules.Count; ei = ei + 1) {
+                    ColumnCfRule er = st.cfExtraRules[ei];
+                    if (er != null && !er.off && !er.paused && er.mode != 0 && er.column == c) {
+                        ColumnCfRule copy = er.Clone();
+                        copy.column = c;
+                        activeRules.Add(copy);
+                    }
+                }
+            }
+        }
+        if (activeRules.Count == 0) { return false; }
+        if (st.order.Count <= 0 || totalRowCount <= 1) { return true; }
+
+        int[] colToPos = new int[cols.Count];
+        for (int c = 0; c < cols.Count; c = c + 1) { colToPos[c] = -1; }
+        for (int p = 0; p < visible.Count; p = p + 1) {
+            int cc = visible[p];
+            if (cc >= 0 && cc < cols.Count) { colToPos[cc] = p; }
+        }
+
+        int detailEndRow = st.showSummary ? (totalRowCount - 2) : (totalRowCount - 1);
+        if (detailEndRow < 1) { detailEndRow = 1; }
+        int firstRow1 = 2;
+        int prio = 1;
+
+        for (int ri = 0; ri < activeRules.Count; ri = ri + 1) {
+            ColumnCfRule r = activeRules[ri];
+            int srcCol = r.column;
+            DataColumn dc = (srcCol >= 0 && srcCol < cols.Count) ? cols[srcCol] : null;
+            int outCol = (srcCol >= 0 && srcCol < colToPos.Length) ? colToPos[srcCol] : -1;
+            bool isRow = r.applyToRow && r.mode >= 3 && r.mode <= 14;
+            if (outCol < 0 && !(isRow && r.mode == 10)) { continue; }
+
+            int endRow0 = r.applyToGroup ? (totalRowCount - 1) : detailEndRow;
+            if (endRow0 < 1) { continue; }
+            int lastRow1 = endRow0 + 1;
+            RangeRef range = isRow
+                ? RangeRef.Rect(1, 0, endRow0, visible.Count - 1)
+                : RangeRef.Rect(1, outCol, endRow0, outCol);
+
+            string colName = outCol >= 0 ? A1.ColumnName(outCol) : "A";
+            string absTopLeft = "$" + colName + Convert.ToString(firstRow1);
+            string absRange = "$" + colName + "$" + Convert.ToString(firstRow1) + ":$" + colName + "$" + Convert.ToString(lastRow1);
+
+            CondFormatRule cr = new CondFormatRule();
+            cr.range = range;
+            cr.priority = prio;
+
+            if (r.mode == 1) {
+                cr.kind = CondRuleKind.DataBar;
+                int barC = r.color != 0 ? r.color : DataTable.Rgb(46, 106, 219);
+                cr.fillArgb = TableReport.PackedToOfficeArgb(barC, false, 255, 255, 255).value;
+                sh.condFormats.Add(cr);
+                prio = prio + 1;
+                continue;
+            }
+            if (r.mode == 2) {
+                cr.kind = CondRuleKind.ColorScale;
+                int lowC = r.color != 0 ? r.color : DataTable.Rgb(248, 105, 107);
+                int highC = r.color2 != 0 ? r.color2 : DataTable.Rgb(99, 190, 123);
+                cr.minArgb = TableReport.PackedToOfficeArgb(lowC, false, 255, 255, 255).value;
+                cr.maxArgb = TableReport.PackedToOfficeArgb(highC, false, 255, 255, 255).value;
+                cr.hasMidColor = r.color3 != 0;
+                cr.midArgb = r.color3 != 0 ? TableReport.PackedToOfficeArgb(r.color3, false, 255, 255, 255).value : 0;
+                sh.condFormats.Add(cr);
+                prio = prio + 1;
+                continue;
+            }
+            if (r.mode == 15) {
+                cr.kind = CondRuleKind.IconSet;
+                cr.iconSetStyle = TableReport.OfficeIconSetStyle(r.iconSet);
+                sh.condFormats.Add(cr);
+                prio = prio + 1;
+                continue;
+            }
+
+            int fg = 0;
+            int bg = 0;
+            DataTable.CfResolveStyle(r.stylePreset, r.color, r.bgColor, out fg, out bg);
+            cr.fontArgb = fg != 0 ? TableReport.PackedToOfficeArgb(fg, false, 255, 255, 255).value : 0;
+            cr.fillArgb = bg != 0 ? TableReport.PackedToOfficeArgb(bg, true, 255, 255, 255).value : 0;
+
+            if (r.mode == 10) {
+                FormulaExpr expr = new FormulaExpr(r.text, cols);
+                string excelF = expr.ToExcelFormula(colToPos, firstRow1);
+                if (excelF.Length == 0) { continue; }
+                cr.kind = CondRuleKind.Formula;
+                cr.formulaExpr = excelF;
+                cr.val1 = excelF;
+            } else if ((r.mode == 11 || r.mode == 12) && !isRow) {
+                cr.kind = r.mode == 11 ? CondRuleKind.DuplicateValues : CondRuleKind.UniqueValues;
+            } else if (r.mode == 11 || r.mode == 12) {
+                cr.kind = CondRuleKind.Formula;
+                cr.formulaExpr = "COUNTIF(" + absRange + "," + absTopLeft + ")" + (r.mode == 11 ? ">1" : "=1");
+                cr.val1 = cr.formulaExpr;
+            } else if (r.mode == 9 && r.textOp == 0 && !isRow) {
+                if (r.text == null || r.text.Length == 0) { continue; }
+                cr.kind = CondRuleKind.TextContains;
+                cr.val1 = r.text;
+            } else if (r.mode == 9) {
+                string needle = r.text != null ? r.text : "";
+                if (needle.Length == 0) { continue; }
+                string qn = TableReport.StrLit(needle);
+                string f = "NOT(ISERROR(SEARCH(" + qn + "," + absTopLeft + ")))";
+                if (r.textOp == 1) { f = "ISERROR(SEARCH(" + qn + "," + absTopLeft + "))"; }
+                else if (r.textOp == 2) { f = "LEFT(" + absTopLeft + ",LEN(" + qn + "))=" + qn; }
+                else if (r.textOp == 3) { f = "RIGHT(" + absTopLeft + ",LEN(" + qn + "))=" + qn; }
+                cr.kind = CondRuleKind.Formula;
+                cr.formulaExpr = f;
+                cr.val1 = f;
+            } else if (r.mode == 13) {
+                cr.kind = CondRuleKind.Formula;
+                cr.formulaExpr = "LEN(TRIM(" + absTopLeft + "))" + (r.rankPct ? ">0" : "=0");
+                cr.val1 = cr.formulaExpr;
+            } else if (r.mode == 5 || r.mode == 6) {
+                int rk = r.threshold > 0 ? r.threshold : 10;
+                int kItems = r.rankPct ? ((st.order.Count * rk + 99) / 100) : rk;
+                if (kItems < 1) { kItems = 1; }
+                if (kItems > st.order.Count) { kItems = st.order.Count; }
+                string fn = r.mode == 5 ? "LARGE(" : "SMALL(";
+                string cmp = r.mode == 5 ? ">=" : "<=";
+                cr.kind = CondRuleKind.Formula;
+                cr.formulaExpr = "AND(ISNUMBER(" + absTopLeft + ")," + absTopLeft + cmp + fn + absRange + "," + Convert.ToString(kItems) + "))";
+                cr.val1 = cr.formulaExpr;
+            } else if ((r.mode == 3 || r.mode == 4) && r.dynamicAvg) {
+                cr.kind = CondRuleKind.Formula;
+                cr.formulaExpr = absTopLeft + (r.mode == 3 ? ">" : "<") + "AVERAGE(" + absRange + ")";
+                cr.val1 = cr.formulaExpr;
+            } else if (r.mode == 14 || (dc != null && dc.isDate)) {
+                // TableReport 日期列以格式化 YYYY-MM-DD 文本写出，按字典序等价公式表达
+                string loTxt = "";
+                string hiTxt = "";
+                if (r.mode == 14) {
+                    int preset = r.threshold >= 1 && r.threshold <= 11 ? r.threshold : 1;
+                    List<int> dr = DataTable.PresetRange(preset, DataTable.Today());
+                    if (dr[0] != DataTable.NoDate()) { loTxt = DataTable.FormatDate(dr[0], 0); }
+                    if (dr[1] != DataTable.NoDate()) { hiTxt = DataTable.FormatDate(dr[1], 0); }
+                    cr.kind = CondRuleKind.Formula;
+                    if (loTxt.Length > 0 && hiTxt.Length > 0) {
+                        cr.formulaExpr = "AND(" + absTopLeft + ">=" + TableReport.StrLit(loTxt) + "," + absTopLeft + "<=" + TableReport.StrLit(hiTxt) + ")";
+                    } else if (loTxt.Length > 0) {
+                        cr.formulaExpr = absTopLeft + ">=" + TableReport.StrLit(loTxt);
+                    } else if (hiTxt.Length > 0) {
+                        cr.formulaExpr = absTopLeft + "<=" + TableReport.StrLit(hiTxt);
+                    } else { continue; }
+                    cr.val1 = cr.formulaExpr;
+                } else {
+                    string dtA = r.text != null && r.text.Length > 0 ? r.text : DataTable.FormatDate((int)r.valA, 0);
+                    cr.kind = CondRuleKind.Formula;
+                    if (r.mode == 3 || r.mode == 4) {
+                        cr.formulaExpr = absTopLeft + (r.mode == 3 ? ">" : "<") + TableReport.StrLit(dtA);
+                    } else if (r.mode == 8) {
+                        cr.formulaExpr = absTopLeft + (r.rankPct ? "<>" : "=") + TableReport.StrLit(dtA);
+                    } else {
+                        string dtB = DataTable.FormatDate((int)r.valB, 0);
+                        string inE = "AND(" + absTopLeft + ">=" + TableReport.StrLit(dtA) + "," + absTopLeft + "<=" + TableReport.StrLit(dtB) + ")";
+                        cr.formulaExpr = r.rankPct ? ("NOT(" + inE + ")") : inE;
+                    }
+                    cr.val1 = cr.formulaExpr;
+                }
+            } else if (r.mode == 8) {
+                string target = r.text != null ? r.text : "";
+                double numT = r.valA;
+                bool isNumT = target.Length > 0 ? TableValue.TryNumber(target, out numT) : r.hasReal;
+                if (isNumT && (dc == null || dc.numeric) && !isRow) {
+                    cr.kind = CondRuleKind.CellIs;
+                    cr.op = r.rankPct ? CondOp.NotEqual : CondOp.Equal;
+                    cr.val1 = TableReport.RealLit(numT);
+                } else {
+                    string lit = (isNumT && (dc == null || dc.numeric))
+                        ? TableReport.RealLit(numT)
+                        : TableReport.StrLit(target.Length > 0 ? target : Convert.ToString(r.threshold));
+                    cr.kind = CondRuleKind.Formula;
+                    cr.formulaExpr = absTopLeft + (r.rankPct ? "<>" : "=") + lit;
+                    cr.val1 = cr.formulaExpr;
+                }
+            } else if (r.mode == 7) {
+                double a = r.hasReal ? r.valA : (double)r.threshold;
+                double b = r.valB;
+                double lo = a <= b ? a : b;
+                double hi = a <= b ? b : a;
+                string sLo = TableReport.RealLit(lo);
+                string sHi = TableReport.RealLit(hi);
+                if (!isRow && !r.rankPct) {
+                    cr.kind = CondRuleKind.CellIs;
+                    cr.op = CondOp.Between;
+                    cr.val1 = sLo;
+                    cr.val2 = sHi;
+                } else {
+                    string inE = "AND(" + absTopLeft + ">=" + sLo + "," + absTopLeft + "<=" + sHi + ")";
+                    cr.kind = CondRuleKind.Formula;
+                    cr.formulaExpr = r.rankPct ? ("NOT(" + inE + ")") : inE;
+                    cr.val1 = cr.formulaExpr;
+                }
+            } else if (r.mode == 3 || r.mode == 4) {
+                string sBound = TableReport.RealLit(r.hasReal ? r.valA : (double)r.threshold);
+                if (!isRow) {
+                    cr.kind = CondRuleKind.CellIs;
+                    cr.op = r.mode == 3 ? CondOp.GreaterThan : CondOp.LessThan;
+                    cr.val1 = sBound;
+                } else {
+                    cr.kind = CondRuleKind.Formula;
+                    cr.formulaExpr = absTopLeft + (r.mode == 3 ? ">" : "<") + sBound;
+                    cr.val1 = cr.formulaExpr;
+                }
+            } else {
+                continue;
+            }
+
+            sh.condFormats.Add(cr);
+            prio = prio + 1;
+        }
+        if (sh.condFormats.Count > 0) { sh.condFormatsModified = true; }
+        return true;
+    }
+
     static CellValue ReadCell(List<DataColumn> cols, DataSource src, int row, int col) {
         DataColumn column = cols[col];
         if (column.formula.Length > 0) {
@@ -65,7 +543,7 @@ public static class TableReport {
         return CellValue.Text(text);
     }
 
-    static void SummaryRow(ReportOutput output, DataTableState st, GroupRow group, bool hidden) {
+    static void SummaryRow(ReportOutput output, DataTableState st, List<DataColumn> cols, GroupRow group, bool hidden) {
         output.Begin(group == null ? 0 : group.level, hidden, group != null && group.collapsed);
         List<int> visible = output.visible;
         bool labelled = false;
@@ -75,11 +553,21 @@ public static class TableReport {
             if (group == null) { text = st.summaryText[c]; }
             else if ((st.groupReport == null || st.groupReport.ShowLevel(group.level))
                      && c < group.aggregates.Count && group.aggregates[c] != null) { text = group.aggregates[c].text; }
+            bool isAutoLabel = false;
             if (!labelled && text == "") {
                 text = group == null ? DataTable.T("Total", "总计") : group.label + " (" + group.count.ToString() + ")";
                 labelled = true;
+                isAutoLabel = true;
             }
-            output.Cell(text == "" ? CellValue.Blank() : CellValue.Text(text), output.subtotal);
+            int sid = output.subtotal;
+            if (output.hasCf && !isAutoLabel && text != "") {
+                int sFg = 0;
+                int sBg = 0;
+                if (DataTable.CfEvaluateSummaryStyle(st, cols, c, group, text, out sFg, out sBg)) {
+                    sid = TableReport.BakeCfStyle(output, sid, sFg, sBg, 226, 237, 248);
+                }
+            }
+            output.Cell(text == "" ? CellValue.Blank() : CellValue.Text(text), sid);
         }
     }
 
@@ -124,6 +612,11 @@ public static class TableReport {
             }
             output.styles.Add(sid);
         }
+        output.hasCf = TableReport.PopulateSheetCondFormats(sh, st, cols, visible, output.count);
+        if (output.hasCf) {
+            TableReport.PreInternCfStyles(output, st, cols, src);
+        }
+        output.frozenStyleCount = book.styles.Count;
         book.SetPrintTitlesCore(sh, 0, 0, -1, -1);
         return output;
     }
@@ -153,10 +646,41 @@ public static class TableReport {
             }
             if (!src.CanExport()) { return false; }
             int index = st.order[i];
+            int rowBg = 0;
+            int rowFg = 0;
+            bool rowBold = false;
+            bool rowItalic = false;
+            bool rowStrike = false;
+            int rowBorder = 0;
+            if (output.hasCf) {
+                DataTable.CfEvaluateRowStyleEx(st, cols, src, index, out rowBg, out rowFg, out rowBold, out rowItalic, out rowStrike, out rowBorder);
+            }
             output.Begin(stack.Count, collapsed > 0, false);
             for (int p = 0; p < visible.Count; p = p + 1) {
-                if (!src.CellReady(index, visible[p])) { return false; }
-                output.Cell(TableReport.ReadCell(cols, src, index, visible[p]), output.styles[p]);
+                int colIdx = visible[p];
+                if (!src.CellReady(index, colIdx)) { return false; }
+                int sid = output.styles[p];
+                if (output.hasCf) {
+                    int cFg = 0;
+                    int cBg = 0;
+                    bool cBold = false;
+                    bool cItalic = false;
+                    bool cStrike = false;
+                    int cBorder = 0;
+                    bool cScale = false;
+                    DataTable.CfEvaluateColumnCellStyleEx(st, cols, src, index, colIdx, out cFg, out cBg, out cBold, out cItalic, out cStrike, out cBorder, out cScale);
+                    int effFg = cFg != 0 ? cFg : rowFg;
+                    int effBg = cBg != 0 ? cBg : rowBg;
+                    bool effBold = cBold || rowBold;
+                    bool effItalic = cItalic || rowItalic;
+                    bool effStrike = cStrike || rowStrike;
+                    int effBorder = cBorder != 0 ? cBorder : rowBorder;
+                    bool effScale = cBg != 0 && cScale;
+                    if (effFg != 0 || effBg != 0 || effBold || effItalic || effStrike || effBorder != 0) {
+                        sid = TableReport.BakeCfStyleEx(output, sid, effFg, effBg, effBold, effItalic, effStrike, effBorder, effScale, 255, 255, 255);
+                    }
+                }
+                output.Cell(TableReport.ReadCell(cols, src, index, colIdx), sid);
             }
             while (stack.Count > 0) {
                 GroupRow group = stack[stack.Count - 1];
@@ -164,10 +688,10 @@ public static class TableReport {
                 stack.RemoveAt(stack.Count - 1);
                 if (group.collapsed) { collapsed = collapsed - 1; }
                 if (TableReport.SkipSubtotal(st, group)) { continue; }
-                TableReport.SummaryRow(output, st, group, collapsed > 0);
+                TableReport.SummaryRow(output, st, cols, group, collapsed > 0);
             }
         }
-        if (st.showSummary) { TableReport.SummaryRow(output, st, null, false); }
+        if (st.showSummary) { TableReport.SummaryRow(output, st, cols, null, false); }
         return src.CanExport() && src.DataComplete() && sourceRows == src.RowCount()
             && data == DataTable.DataRevision(st) && edit == st.contentRevision
             && query == DataTable.QueryRevision(st) && view == DataTable.ViewRevision(st)

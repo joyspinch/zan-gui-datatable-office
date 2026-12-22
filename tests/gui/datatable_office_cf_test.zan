@@ -1,0 +1,92 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Zan.Gui.DataTable;
+using Zan.Gui.DataTable.Office;
+using Zan.Gui.DataTable.Office.Printing;
+using Zan.Office.Core;
+using Zan.Xlsx;
+
+class Program {
+    static void Assert(bool ok, string msg) {
+        if (!ok) { throw new Exception("ASSERT FAIL: " + msg); }
+    }
+
+    static void Main() {
+        List<DataColumn> cols = new List<DataColumn>();
+        cols.Add(DataColumn.Field(DataColumn.Text("Name", 100), "name"));
+        cols.Add(DataColumn.Field(DataColumn.Real("Heat", 90, 2), "heat"));
+        cols.Add(DataColumn.Field(DataColumn.Real("Delta", 90, 2), "delta"));
+        cols.Add(DataColumn.Field(DataColumn.Real("Alert", 90, 2), "alert"));
+
+        List<DataRow> rows = new List<DataRow>();
+        for (int i = 0; i < 300; i = i + 1) {
+            DataRow r = new DataRow();
+            r.Push("Row-" + i.ToString());
+            r.Push(Convert.ToString(i + 1));
+            r.Push(Convert.ToString(i - 50));
+            r.Push(Convert.ToString(i == 10 ? 999 : i));
+            rows.Add(r);
+        }
+        RowListSource src = new RowListSource(rows);
+        DataTableState st = new DataTableState();
+        DataTable.EnsureInit(st, cols, src);
+
+        // 2-color ColorScale on 300 distinct values -> 64-stop quantization must cap style explosion
+        ColumnCfRule cs = ColumnCfRule.Create();
+        cs.mode = 2;
+        cs.color = DataTable.Rgb(248, 105, 107);
+        cs.color2 = DataTable.Rgb(99, 190, 123);
+        DataTable.SetCfRule(st, 1, cs);
+
+        // DataBar with negative & positive values
+        ColumnCfRule db = ColumnCfRule.Create();
+        db.mode = 1;
+        db.color = DataTable.Rgb(46, 106, 219);
+        DataTable.SetCfRule(st, 2, db);
+
+        // Decorated Highlight rule: bold + italic + strikeout + left accent border
+        ColumnCfRule hi = ColumnCfRule.Create();
+        hi.mode = 3;
+        hi.valA = 500.0;
+        hi.hasReal = true;
+        hi.stylePreset = 1;
+        hi.bold = true;
+        hi.italic = true;
+        hi.strikeout = true;
+        hi.borderMode = 1;
+        DataTable.SetCfRule(st, 3, hi);
+
+        DataTable.Recompute(st, cols, src);
+
+        Workbook report = TableReport.Create(st, cols, src);
+        if (report == null) { throw new Exception("report created"); }
+        Assert(report.styles.Count < 150, "color scale 64-stop quantization capped styles, got " + report.styles.Count.ToString());
+
+        Sheet sh = report.SheetAt(0);
+        if (sh == null) { throw new Exception("report sheet"); }
+        // Row 10 in source is row 11 in sheet (row 0 is header)
+        CellStyle hitStyle = report.styles.Get(sh.GetStyleId(11, 3));
+        Assert(hitStyle != null && hitStyle.bold && hitStyle.italic && hitStyle.strikeout, "baked bold/italic/strikeout");
+        Assert(hitStyle.borderLeft == BorderStyle.Medium, "baked left accent border");
+
+        string basePath = "_scratch/zan_office_cf_test_" + Environment.ProcessId.ToString();
+        string xlsxPath = basePath + ".xlsx";
+        string pdfPath = basePath + ".pdf";
+        string err = "";
+        try {
+            Assert(TableReport.SaveXlsx(st, cols, src, xlsxPath, null, out err), "SaveXlsx failed: " + err);
+            Assert(File.Exists(xlsxPath) && File.ReadAllBytes(xlsxPath).Length > 1000, "xlsx non-empty");
+            Assert(TablePrint.SavePdf(report, pdfPath, out err), "SavePdf failed: " + err);
+            byte[] pdfBytes = File.ReadAllBytes(pdfPath);
+            Assert(pdfBytes.Length > 1000, "pdf non-empty");
+            string head = Encoding.GetString(pdfBytes, 0, 5);
+            Assert(head == "%PDF-", "valid pdf header");
+        } finally {
+            if (File.Exists(xlsxPath)) { File.Delete(xlsxPath); }
+            if (File.Exists(pdfPath)) { File.Delete(pdfPath); }
+        }
+        Console.WriteLine("datatable_office_cf_ok");
+    }
+}

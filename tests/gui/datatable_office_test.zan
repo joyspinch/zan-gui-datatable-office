@@ -2935,6 +2935,48 @@ class Program {
             if (sh == null || sh.GetText(5000, 0) != " 甲&<乙> 4999 " || sh.GetText(1, 0) != " 甲&<乙> 0 ") {
                 throw new Exception("streamed text");
             }
+
+            // 验证 TableReport 条件格式同步（Sheet.condFormats + <dxfs>）与明细/整行/分组小计静态样式烘焙：
+            List<DataColumn> cfCols = new List<DataColumn>();
+            cfCols.Add(DataColumn.Field(DataColumn.Text("Dept", 100), "dept"));
+            cfCols.Add(DataColumn.Field(DataColumn.Real("Spend", 110, 2), "spend"));
+            cfCols.Add(DataColumn.Field(DataColumn.Real("ROI", 90, 2), "roi"));
+            List<DataRow> cfRows = new List<DataRow>();
+            DataRow cr0 = new DataRow(); cr0.Push("East"); cr0.Push("10.00"); cr0.Push("2.50"); cfRows.Add(cr0);
+            DataRow cr1 = new DataRow(); cr1.Push("East"); cr1.Push("80.00"); cr1.Push("0.50"); cfRows.Add(cr1);
+            RowListSource cfSrc = new RowListSource(cfRows);
+            DataTableState cfSt = new DataTableState();
+            DataTable.EnsureInit(cfSt, cfCols, cfSrc);
+            DataTable.GroupBy(cfSt, 0);
+            DataTable.SetAggregate(cfSt, 1, 1);
+            cfSt.showSummary = true;
+            ColumnCfRule spendRule = ColumnCfRule.Create();
+            spendRule.mode = 3; spendRule.valA = 50.0; spendRule.hasReal = true; spendRule.stylePreset = 3; spendRule.applyToGroup = true;
+            DataTable.SetCfRule(cfSt, 1, spendRule);
+            ColumnCfRule rowFormula = ColumnCfRule.Create();
+            rowFormula.mode = 10; rowFormula.text = "[Spend] > 50 && [ROI] < 1.0"; rowFormula.stylePreset = 1; rowFormula.applyToRow = true;
+            DataTable.SetCfRule(cfSt, 2, rowFormula);
+            DataTable.Recompute(cfSt, cfCols, cfSrc);
+
+            if (!TableReport.SaveXlsx(cfSt, cfCols, cfSrc, path, null, out error)) {
+                throw new Exception("cf report save failed: " + error);
+            }
+            Workbook cfBook = new XlsxReader().Load(File.ReadAllBytes(path));
+            Sheet cfSheet = cfBook != null ? cfBook.SheetAt(0) : null;
+            if (cfSheet == null || cfSheet.condFormats == null || cfSheet.condFormats.Count != 2
+                || cfSheet.condFormats[0].kind != CondRuleKind.CellIs
+                || cfSheet.condFormats[1].kind != CondRuleKind.Formula) {
+                throw new Exception("cf report condFormats roundtrip");
+            }
+            CellStyle plainSpendStyle = cfBook.styles.Get(cfSheet.GetStyleId(1, 1));
+            CellStyle hitSpendStyle = cfBook.styles.Get(cfSheet.GetStyleId(2, 1));
+            CellStyle hitRowDeptStyle = cfBook.styles.Get(cfSheet.GetStyleId(2, 0));
+            CellStyle hitSubtotalStyle = cfBook.styles.Get(cfSheet.GetStyleId(3, 1));
+            if (plainSpendStyle.numberFormat != "0.00" || hitSpendStyle.numberFormat != "0.00"
+                || hitSpendStyle.fillColor.IsNone() || hitRowDeptStyle.fillColor.IsNone()
+                || !hitSubtotalStyle.bold || hitSubtotalStyle.fillColor.value == Argb.FromRgb(226, 237, 248).value) {
+                throw new Exception("cf report baked cell/row/subtotal styles");
+            }
         } finally {
             if (File.Exists(path)) { File.Delete(path); }
         }

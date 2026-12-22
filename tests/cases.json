@@ -13,5 +13,14 @@
     ],
     "out": "tests/gui/datatable_office_test.out",
     "src": "tests/gui/datatable_office_test.zan"
+  },
+  "conformance_gui_datatable_office_cf": {
+    "arc": true,
+    "flags": [
+      "--subsystem",
+      "console"
+    ],
+    "out": "tests/gui/datatable_office_cf_test.out",
+    "src": "tests/gui/datatable_office_cf_test.zan"
   }
 }
