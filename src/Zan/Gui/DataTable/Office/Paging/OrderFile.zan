@@ -74,7 +74,9 @@ internal class OrderFile : IDisposable {
         string path = this.file.Path();
         this.file.Close();
         this.file = null;
-        File.Delete(path);
+        if (path != null && path.Length > 0 && File.Exists(path)) {
+            File.Delete(path);
+        }
     }
 }
 
