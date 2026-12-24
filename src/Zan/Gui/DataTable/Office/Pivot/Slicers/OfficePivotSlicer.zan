@@ -250,9 +250,14 @@ public class OfficePivotSlicer : Flex {
             this.RequestRedraw();
             return false;
         }
+        HashSet<string> selSet = null;
+        if (this.selection.Count > 0) {
+            selSet = new HashSet<string>();
+            for (int si = 0; si < this.selection.Count; si = si + 1) { selSet.Add(this.selection[si]); }
+        }
         foreach (string label in this.labels) {
             this.Items.AddOption(label);
-            if (this.selection.Contains(label)) { this.Items.SetChecked(this.Items.SelectCount() - 1, true); }
+            if (selSet != null && selSet.Contains(label)) { this.Items.SetChecked(this.Items.SelectCount() - 1, true); }
         }
         this.ready = true;
         this.Status.Text.Set(this.labels.Count == 0 ? "未找到匹配项" : "");
