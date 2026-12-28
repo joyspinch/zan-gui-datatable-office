@@ -132,8 +132,9 @@ internal class PagedOrder {
     private void SortRun(OrderFile? output, List<int>? sorted, List<OrderRecord> items, int[] indices, int[] scratch) {
         int n = items.Count;
         for (int i = 0; i < n; i = i + 1) { indices[i] = i; }
+        PagedOrderControl? w = this.worker;
         for (int width = 1; width < n; width = width * 2) {
-            if (this.worker != null) { this.worker.Checkpoint(0); }
+            if (w != null) { w.Checkpoint(0); }
             for (int start = 0; start < n; start = start + 2 * width) {
                 int mid = Math.Min(n, start + width);
                 int end = Math.Min(n, start + 2 * width);
@@ -155,7 +156,7 @@ internal class PagedOrder {
         }
         if (output != null) { output.BeginRun(n); }
         for (int i = 0; i < n; i = i + 1) {
-            if (this.worker != null && (i & 255) == 0) { this.worker.Checkpoint(0); }
+            if (w != null && (i & 255) == 0) { w.Checkpoint(0); }
             OrderRecord item = items[indices[i]];
             if (output != null) { output.Write(item); }
             else if (sorted != null) { this.Emit(sorted, item); }
@@ -169,12 +170,13 @@ internal class PagedOrder {
         int[] indices = new int[capacity];
         int[] scratch = new int[capacity];
         long bytes = 0L;
+        PagedOrderControl? w = this.worker;
         int processed = 0;
         for (int idx = 0; idx < order.Count; idx = idx + 1) {
             int row = order[idx];
             processed = processed + 1;
-            if (this.worker != null && (processed & 255) == 0) {
-                this.worker.Checkpoint(15 + 45 * processed / order.Count);
+            if (w != null && (processed & 255) == 0) {
+                w.Checkpoint(15 + 45 * processed / order.Count);
             }
             OrderRecord item = new OrderRecord(this.numbers, this.texts);
             item.row = row;
@@ -206,14 +208,15 @@ internal class PagedOrder {
     }
 
     private void Emit(List<int> order, OrderRecord item) {
-        if (this.ends != null) {
+        List<int>? e = this.ends;
+        if (e != null) {
             if (this.fields[0].text) {
                 string text = item.texts[0];
-                if (order.Count > 0 && this.lastText != text) { this.ends.Add(order.Count); }
+                if (order.Count > 0 && this.lastText != text) { e.Add(order.Count); }
                 this.lastText = text;
             } else {
                 double number = item.numbers[0];
-                if (order.Count > 0 && this.lastNumber != number) { this.ends.Add(order.Count); }
+                if (order.Count > 0 && this.lastNumber != number) { e.Add(order.Count); }
                 this.lastNumber = number;
             }
         }
@@ -229,11 +232,12 @@ internal class PagedOrder {
         }
         if (output != null) { output.BeginRun(count); }
         for (int i = heap.Count / 2 - 1; i >= 0; i = i - 1) { this.Sift(heap, i); }
+        PagedOrderControl? w = this.worker;
         int emitted = 0;
         while (heap.Count > 0) {
             emitted = emitted + 1;
-            if (this.worker != null && (emitted & 255) == 0 && count > 0) {
-                this.worker.Checkpoint(output == null ? 65 + 25 * emitted / count : 60);
+            if (w != null && (emitted & 255) == 0 && count > 0) {
+                w.Checkpoint(output == null ? 65 + 25 * emitted / count : 60);
             }
             OrderCursor first = heap[0];
             if (output != null) { output.Write(first.head); }
@@ -273,8 +277,9 @@ internal class PagedOrder {
                 input = next;
             }
             if (input.runs.Count > 0) { this.Merge(input, 0, input.runs.Count, null, sorted); }
-            if (this.ends != null) { this.ends.Add(sorted.Count); }
-            boundaries = this.ends;
+            List<int>? e = this.ends;
+            if (e != null) { e.Add(sorted.Count); }
+            boundaries = e;
             return sorted;
         } finally { input.Dispose(); }
     }

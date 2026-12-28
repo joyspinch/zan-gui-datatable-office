@@ -35,9 +35,11 @@ public class OfficePivotTable : DataGridWidget {
     public Action? OnRequestRedraw = null;
 
     internal bool LargeSource() {
-        if (!this.CanConfigurePivot() || this.definition == null || this.seenSheet == null) { return false; }
-        RangeRef area = this.definition.sourceRange;
-        int end = this.seenSheet.LastRow() < area.maxRow ? this.seenSheet.LastRow() : area.maxRow;
+        PivotTableDef? def = this.definition;
+        PivotInput? sh = this.seenSheet;
+        if (!this.CanConfigurePivot() || def == null || sh == null) { return false; }
+        RangeRef area = def.sourceRange;
+        int end = sh.LastRow() < area.maxRow ? sh.LastRow() : area.maxRow;
         return end - area.minRow > 4096;
     }
 
@@ -45,12 +47,13 @@ public class OfficePivotTable : DataGridWidget {
     public bool PivotBusy { get { return this.opening || this.pending; } }
     public bool WaitForPivotBatch(int timeoutMs) {
         if (this.opening) { return this.detail.WaitForPivotInput(timeoutMs); }
-        return !this.pending || this.calculation == null || this.calculation.WaitForBatch(timeoutMs);
+        PivotCalculation? calc = this.calculation;
+        return !this.pending || calc == null || calc.WaitForBatch(timeoutMs);
     }
-    public int PivotWorkerStarts { get { return this.calculation == null ? 0 : this.calculation.WorkerStarts; } }
-    public int PivotBatches { get { return this.calculation == null ? 0 : this.calculation.Batches; } }
-    public int PivotRowsScanned { get { return this.calculation == null ? 0 : this.calculation.RowsScanned; } }
-    public int PivotBlocksReused { get { return this.calculation == null ? 0 : this.calculation.BlocksReused; } }
+    public int PivotWorkerStarts { get { PivotCalculation? calc = this.calculation; return calc == null ? 0 : calc.WorkerStarts; } }
+    public int PivotBatches { get { PivotCalculation? calc = this.calculation; return calc == null ? 0 : calc.Batches; } }
+    public int PivotRowsScanned { get { PivotCalculation? calc = this.calculation; return calc == null ? 0 : calc.RowsScanned; } }
+    public int PivotBlocksReused { get { PivotCalculation? calc = this.calculation; return calc == null ? 0 : calc.BlocksReused; } }
     public int PivotConfiguration { get { return this.configuration; } }
 
     public OfficePivotTable(OfficeSheetSource source, PivotTableDef definition, bool background) : base() {
@@ -66,15 +69,17 @@ public class OfficePivotTable : DataGridWidget {
     public string PivotError { get { return this.failure; } }
 
     public bool CanConfigurePivot() {
-        if (this.definition == null || this.detail == null) { return false; }
+        PivotTableDef? def = this.definition;
+        if (def == null || this.detail == null) { return false; }
         PivotInput? sheet = this.detail.PivotSheet();
-        return sheet != null && sheet == this.seenSheet && this.definition.sourceSheetId == sheet.SheetId();
+        return sheet != null && sheet == this.seenSheet && def.sourceSheetId == sheet.SheetId();
     }
 
     public PivotTableDef? GetPivotDefinition() {
-        if (!this.CanConfigurePivot() || this.definition == null || this.seenSheet == null) { return null; }
-        PivotInput sheet = this.seenSheet;
-        PivotTableDef copy = this.definition.Clone();
+        PivotTableDef? def = this.definition;
+        PivotInput? sheet = this.seenSheet;
+        if (!this.CanConfigurePivot() || def == null || sheet == null) { return null; }
+        PivotTableDef copy = def.Clone();
         copy.fieldNames = PivotEngine.ReadFieldHeaders(sheet, copy.sourceRange);
         return copy;
     }
@@ -112,7 +117,8 @@ public class OfficePivotTable : DataGridWidget {
     }
 
     public bool SetPivotDefinition(PivotTableDef? pt) {
-        if (this.pending && this.calculation != null) { this.calculation.Cancel(); }
+        PivotCalculation? calc = this.calculation;
+        if (this.pending && calc != null) { calc.Cancel(); }
         this.pending = false;
         this.calculation = null;
         this.configuration = this.configuration + 1;
@@ -139,7 +145,8 @@ public class OfficePivotTable : DataGridWidget {
     }
 
     bool Unavailable(string message) {
-        if (this.pending && this.calculation != null) { this.calculation.Cancel(); }
+        PivotCalculation? calc = this.calculation;
+        if (this.pending && calc != null) { calc.Cancel(); }
         this.pending = false;
         this.calculation = null;
         this.failure = message;
@@ -158,7 +165,8 @@ public class OfficePivotTable : DataGridWidget {
         }
         PivotInput? sheet = this.detail == null ? null : this.detail.PivotSheet();
         if (this.InputChanged(sheet)) {
-            if (sheet != null && this.pending && this.calculation != null && this.calculation.WorkerRunning) {
+            PivotCalculation? calc = this.calculation;
+            if (sheet != null && this.pending && calc != null && calc.WorkerRunning) {
                 return false;
             }
             this.StartPivot(this.background || this.pending);
@@ -170,7 +178,8 @@ public class OfficePivotTable : DataGridWidget {
 
     public override void Paint(PaintContext ctx, Theme theme, int x, int y, int w, int h, int scale) {
         this.PollPivot();
-        if (this.source != null && this.source.DataComplete()) {
+        OfficeSheetSource? src = this.source;
+        if (src != null && src.DataComplete()) {
             base.Paint(ctx, theme, x, y, w, h, scale);
         }
     }
@@ -211,11 +220,13 @@ public class OfficePivotTable : DataGridWidget {
         }
         pt.sourceSheetId = sheet.SheetId();
         pt.sourceSheetName = sheet.SheetName();
-        if (this.pending && this.calculation != null) { this.calculation.Cancel(); this.calculation = null; }
+        PivotCalculation? prevCalc = this.calculation;
+        if (this.pending && prevCalc != null) { prevCalc.Cancel(); this.calculation = null; }
         bool fresh = this.calculation == null;
         if (fresh) { this.calculation = new PivotCalculation(pt); }
-        if (this.calculation == null || !this.calculation.Begin(sheet)) {
-            string reason = this.calculation != null ? this.calculation.Error : "";
+        PivotCalculation? calc = this.calculation;
+        if (calc == null || !calc.Begin(sheet)) {
+            string reason = calc != null ? calc.Error : "";
             return this.Unavailable(reason == "" ? "无法启动透视计算" : reason);
         }
         this.failure = "";
@@ -227,14 +238,18 @@ public class OfficePivotTable : DataGridWidget {
     }
 
     private bool AdvancePivot(bool asyncMode) {
-        if (this.calculation == null || this.seenSheet == null || this.definition == null) { return false; }
-        if (this.calculation.WorkerRunning) { return true; }
-        if (!this.calculation.Advance(asyncMode, this.OnRequestRedraw)) { return true; }
+        PivotCalculation? calc = this.calculation;
+        PivotInput? sh = this.seenSheet;
+        PivotTableDef? def = this.definition;
+        if (calc == null || sh == null || def == null) { return false; }
+        if (calc.WorkerRunning) { return true; }
+        Action? redraw = this.OnRequestRedraw;
+        if (!calc.Advance(asyncMode, redraw != null ? redraw : () => { })) { return true; }
         this.pending = false;
-        if (this.calculation.Error != "") { return this.Unavailable(this.calculation.Error); }
-        OfficePivotSource data = new OfficePivotSource(this.detail, this.seenSheet, this.calculation.Result);
+        if (calc.Error != "") { return this.Unavailable(calc.Error); }
+        OfficePivotSource data = new OfficePivotSource(this.detail, sh, calc.Result);
         List<HeaderBand> bands = new List<HeaderBand>();
-        List<GridColumn> cols = data.BuildColumns(this.definition.valueFields.Count, out bands);
+        List<GridColumn> cols = data.BuildColumns(def.valueFields.Count, out bands);
         this.failure = "";
         this.BindPivotSource(cols, bands, data);
         return true;

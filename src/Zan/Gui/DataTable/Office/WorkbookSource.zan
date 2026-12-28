@@ -27,13 +27,15 @@ public class WorkbookSource : OfficeSheetSource {
 
     public override string PivotNumberFormat(int row, int col) {
         Sheet? sheet = this.CurrentSheet();
-        if (sheet == null || this.book == null) { return "General"; }
-        return this.book.styles.Get(sheet.EffectiveStyleIdAt(row, col)).numberFormat;
+        Workbook? wb = this.book;
+        if (sheet == null || wb == null) { return "General"; }
+        return wb.styles.Get(sheet.EffectiveStyleIdAt(row, col)).numberFormat;
     }
 
     public virtual Sheet? CurrentSheet() {
-        if (this.book == null) { return null; }
-        return this.book.GetSheet(this.sheetId);
+        Workbook? wb = this.book;
+        if (wb == null) { return null; }
+        return wb.GetSheet(this.sheetId);
     }
 
     public override int RowCount() {
@@ -44,7 +46,8 @@ public class WorkbookSource : OfficeSheetSource {
 
     public override string CellText(int row, int col) {
         Sheet? sh = this.CurrentSheet();
-        if (sh == null || this.book == null) { return ""; }
+        Workbook? wb = this.book;
+        if (sh == null || wb == null) { return ""; }
         int r = this.firstRow + row;
         CellValue v = sh.GetCellValue(r, col);
         if (v.IsBlank()) { return ""; }
@@ -52,7 +55,7 @@ public class WorkbookSource : OfficeSheetSource {
         if (v.kind == CellValueKind.Bool && col >= 0 && col < this.Columns.Count && this.Columns[col].Type == ColumnType.Bool) {
             return v.flag ? "true" : "false";
         }
-        return FormatCode.FormatCell(v, this.book.styles.Get(sh.EffectiveStyleIdAt(r, col)).numberFormat);
+        return FormatCode.FormatCell(v, wb.styles.Get(sh.EffectiveStyleIdAt(r, col)).numberFormat);
     }
 
     public override string CellEditText(int row, int col) {
@@ -95,14 +98,15 @@ public class WorkbookSource : OfficeSheetSource {
     }
 
     protected CellValue? EditValue(Sheet? sh, int row, int col, string value) {
-        if (sh == null || this.book == null || row < 0 || row >= this.RowCount() || col < 0 || col >= this.Columns.Count) {
+        Workbook? wb = this.book;
+        if (sh == null || wb == null || row < 0 || row >= this.RowCount() || col < 0 || col >= this.Columns.Count) {
             return null;
         }
         GridColumn c = this.Columns[col];
         int r = this.firstRow + row;
-        string formula = sh.GetFormula(r, col);
+        string? formula = sh.GetFormula(r, col);
         if (!c.Editable || c.Type == ColumnType.Computed || (formula != null && formula != "")
-            || sh.IsCellLocked(this.book, r, col) || sh.IsSpillChild(r, col)) {
+            || sh.IsCellLocked(wb, r, col) || sh.IsSpillChild(r, col)) {
             return null;
         }
         CellValue v = CellValue.Text(value);
@@ -121,8 +125,9 @@ public class WorkbookSource : OfficeSheetSource {
 
     protected virtual bool ApplyValue(Sheet sh, int row, int col, CellValue v) {
         sh.SetCellValue(row, col, v);
-        if (this.book != null) {
-            this.calculation.CellChanged(this.book, sh.id, row, col, false);
+        Workbook? wb = this.book;
+        if (wb != null) {
+            this.calculation.CellChanged(wb, sh.id, row, col, false);
         }
         return true;
     }

@@ -8,7 +8,7 @@ public static class TablePrint {
     public static bool SavePdf(Workbook book, string path, out string error) {
         error = "";
         if (book == null) { error = "No report"; return false; }
-        PdfExportResult result = null;
+        PdfExportResult result = new PdfExportResult();
         byte[] bytes = XlsxPdfExporter.ExportToBytes(book, out result);
         if (result == null || !result.ok || bytes == null || bytes.Length == 0) { error = "PDF export failed"; return false; }
         return OfficeFileSave.Write(path, bytes, null, out error);

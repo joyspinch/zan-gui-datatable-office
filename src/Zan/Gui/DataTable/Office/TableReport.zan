@@ -31,7 +31,8 @@ internal class ReportOutput {
         this.col = 0;
         this.row = this.row + 1;
         if (level > 7) { level = 7; }
-        if (this.stream != null) { this.stream.BeginRow(level, hidden, collapsed); return; }
+        XlsxRowWriter? s = this.stream;
+        if (s != null) { s.BeginRow(level, hidden, collapsed); return; }
         Row line = this.sheet.EnsureRow(this.row - 1);
         line.outlineLevel = level;
         line.hidden = hidden;
@@ -39,7 +40,8 @@ internal class ReportOutput {
     }
 
     internal void Cell(CellValue value, int style) {
-        if (this.stream != null) { this.stream.WriteCell(value, style); return; }
+        XlsxRowWriter? s = this.stream;
+        if (s != null) { s.WriteCell(value, style); return; }
         if (!value.IsBlank()) { this.sheet.SetCellValue(this.row - 1, this.col, value); }
         if (style > 0) { this.sheet.SetCellStyleCore(this.row - 1, this.col, style); }
         this.col = this.col + 1;

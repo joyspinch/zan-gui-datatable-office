@@ -39,26 +39,29 @@ internal class PivotDetailSource : OfficeSheetSource {
     public override bool TrySetCell(int row, int col, string value) { return false; }
 
     public override string CellText(int row, int col) {
-        if (!this.CellReady(row, col) || this.sheet == null) { return ""; }
+        PivotInput? sh = this.sheet;
+        if (!this.CellReady(row, col) || sh == null) { return ""; }
         int r = this.rows[row];
         int c = this.firstColumn + col;
-        CellValue value = this.sheet.GetCellValue(r, c);
+        CellValue value = sh.GetCellValue(r, c);
         if (value.IsBlank()) { return ""; }
         if (value.kind == CellValueKind.Text) { return value.text; }
         return FormatCode.FormatCell(value, this.table.detail.PivotNumberFormat(r, c));
     }
 
     public override double CellReal(int row, int col) {
-        if (!this.CellReady(row, col) || this.sheet == null) { return 0.0; }
-        CellValue v = this.sheet.GetCellValue(this.rows[row], this.firstColumn + col);
+        PivotInput? sh = this.sheet;
+        if (!this.CellReady(row, col) || sh == null) { return 0.0; }
+        CellValue v = sh.GetCellValue(this.rows[row], this.firstColumn + col);
         return v.kind == CellValueKind.Number ? v.number : 0.0;
     }
 
     public override int CellNum(int row, int col) { return (int)this.CellReal(row, col); }
 
     public override bool CellBool(int row, int col) {
-        if (!this.CellReady(row, col) || this.sheet == null) { return false; }
-        CellValue v = this.sheet.GetCellValue(this.rows[row], this.firstColumn + col);
+        PivotInput? sh = this.sheet;
+        if (!this.CellReady(row, col) || sh == null) { return false; }
+        CellValue v = sh.GetCellValue(this.rows[row], this.firstColumn + col);
         return v.kind == CellValueKind.Bool && v.flag;
     }
 }
@@ -73,7 +76,8 @@ public class OfficePivotDetails : DataGridWidget {
     private string failure = "";
 
     public bool WaitForDetailsBatch(int timeoutMs) {
-        return this.pending == null || this.pending.scan.WaitForBatch(timeoutMs);
+        PivotScanJob? p = this.pending;
+        return p == null || p.scan.WaitForBatch(timeoutMs);
     }
     public bool DetailsBusy { get { return this.pending != null; } }
     public string DetailsError { get { return this.failure; } }
@@ -98,7 +102,8 @@ public class OfficePivotDetails : DataGridWidget {
     }
 
     private void ResetScan() {
-        if (this.pending != null) { this.pending.scan.Cancel(); }
+        PivotScanJob? p = this.pending;
+        if (p != null) { p.scan.Cancel(); }
         this.pending = null;
         this.snapshot = null;
         this.definition = null;
@@ -139,16 +144,17 @@ public class OfficePivotDetails : DataGridWidget {
         int r = row + data.grid.headerRowCount;
         PivotCellOut? cell = data.At(r, col);
         PivotTableDef? pt = this.table.GetPivotDefinition();
-        if (cell == null || !cell.isNumber || pt == null) { this.CloseDetails(); return false; }
+        PivotInput? sh = this.table.detail.PivotSheet();
+        if (cell == null || !cell.isNumber || pt == null || sh == null) { this.CloseDetails(); return false; }
         if (background) { this.CloseDetails(); } else { this.ResetScan(); }
         this.snapshot = data;
         this.definition = pt;
-        PivotRecordScan scan = this.MatchCell(data, pt, r, col);
+        PivotRecordScan scan = this.MatchCell(sh, data, pt, r, col);
         this.pending = new PivotScanJob(scan, background);
         return this.PollDetails() || this.DetailsBusy;
     }
 
-    private PivotRecordScan MatchCell(OfficePivotSource snapshot, PivotTableDef pt, int row, int col) {
+    private PivotRecordScan MatchCell(PivotInput sh, OfficePivotSource snapshot, PivotTableDef pt, int row, int col) {
         int labels = snapshot.grid.rowLabelColCount;
         int first = col - (col - labels) % pt.valueFields.Count;
         List<int> fields = new List<int>();
@@ -169,26 +175,29 @@ public class OfficePivotDetails : DataGridWidget {
                 labelsToMatch.Add(cc != null ? cc.textVal : "");
             }
         }
-        return PivotRecordScan.Details(this.table.detail.PivotSheet(), pt, fields, labelsToMatch);
+        return PivotRecordScan.Details(sh, pt, fields, labelsToMatch);
     }
 
     public bool PollDetails() {
-        if (this.pending == null) {
-            if (this.source != null && this.source.DataComplete()) { return true; }
+        PivotScanJob? p = this.pending;
+        if (p == null) {
+            OfficeSheetSource? src = this.source;
+            if (src != null && src.DataComplete()) { return true; }
             if (this.Model.Columns.Count > 0) { this.CloseDetails(); }
             return false;
         }
-        if (this.snapshot == null || this.table.source != this.snapshot || !this.snapshot.DataComplete()) {
+        OfficePivotSource? snap = this.snapshot;
+        if (snap == null || this.table.source != snap || !snap.DataComplete()) {
             this.CloseDetails();
             this.failure = "透视结果已失效，请重新下钻";
             return false;
         }
-        if (!this.pending.Advance(this.table.OnRequestRedraw)) { return false; }
-        PivotRecordScan scan = this.pending.scan;
+        if (!p.Advance(this.table.OnRequestRedraw)) { return false; }
+        PivotRecordScan scan = p.scan;
         if (scan.Error != "") { this.CloseDetails(); this.failure = scan.Error; return false; }
         PivotTableDef? pt = this.definition;
         if (pt == null) { this.CloseDetails(); return false; }
-        PivotDetailSource detailSrc = new PivotDetailSource(this.table, this.snapshot, pt, scan.Rows);
+        PivotDetailSource detailSrc = new PivotDetailSource(this.table, snap, pt, scan.Rows);
         this.pending = null;
         this.snapshot = null;
         this.definition = null;
@@ -204,7 +213,8 @@ public class OfficePivotDetails : DataGridWidget {
 
     public override void Paint(PaintContext ctx, Theme theme, int x, int y, int w, int h, int scale) {
         this.PollDetails();
-        if (this.source != null && this.source.DataComplete()) {
+        OfficeSheetSource? src = this.source;
+        if (src != null && src.DataComplete()) {
             base.Paint(ctx, theme, x, y, w, h, scale);
         }
     }

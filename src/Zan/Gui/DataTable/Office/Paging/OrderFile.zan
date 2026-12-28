@@ -13,7 +13,7 @@ internal class OrderRun {
 }
 
 internal class OrderFile : IDisposable {
-    internal FileStream file;
+    internal FileStream? file = null;
     internal List<OrderRun> runs = new List<OrderRun>();
     private byte[] buffer = new byte[65536];
     private int used;
@@ -32,7 +32,8 @@ internal class OrderFile : IDisposable {
     }
 
     private void WriteBlock(nint data, int count) {
-        if (this.file.WriteFrom(data, count) != count) { throw new IOException("DataTable: cannot write sort run"); }
+        FileStream? f = this.file;
+        if (f == null || f.WriteFrom(data, count) != count) { throw new IOException("DataTable: cannot write sort run"); }
         this.written += count;
     }
 
@@ -70,9 +71,10 @@ internal class OrderFile : IDisposable {
     }
 
     public void Dispose() {
-        if (this.file == null) { return; }
-        string path = this.file.Path();
-        this.file.Close();
+        FileStream? f = this.file;
+        if (f == null) { return; }
+        string path = f.Path();
+        f.Close();
         this.file = null;
         if (path != null && path.Length > 0 && File.Exists(path)) {
             File.Delete(path);
@@ -92,7 +94,9 @@ internal class OrderCursor {
     private int used;
 
     internal OrderCursor(OrderFile input, int index, int numbers, int texts) {
-        this.file = input.file;
+        FileStream? f = input.file;
+        if (f == null) { throw new IOException("DataTable: sort file not opened"); }
+        this.file = f;
         this.offset = input.runs[index].offset;
         this.remaining = input.runs[index].count;
         this.end = index + 1 < input.runs.Count ? input.runs[index + 1].offset : this.file.Length();

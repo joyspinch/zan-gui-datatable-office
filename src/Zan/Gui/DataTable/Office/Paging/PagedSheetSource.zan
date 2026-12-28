@@ -35,12 +35,16 @@ public class PagedSheetSource : OfficeSheetSource {
         this.seenRevision = data.Revision();
     }
 
-    protected bool Available() { return this.sheet != null && this.sheet.IsOpen; }
+    protected bool Available() {
+        PagedSheet? s = this.sheet;
+        return s != null && s.IsOpen;
+    }
     public override PivotInput? PivotSheet() { return this.Available() ? this.sheet : null; }
 
     public override bool Poll() {
-        if (this.sheet == null) { return false; }
-        int revision = this.sheet.Revision();
+        PagedSheet? s = this.sheet;
+        if (s == null) { return false; }
+        int revision = s.Revision();
         if (revision == this.seenRevision) { return false; }
         this.seenRevision = revision;
         return true;
@@ -49,15 +53,18 @@ public class PagedSheetSource : OfficeSheetSource {
     public override bool PollKeepsCoordinates() { return this.Available(); }
 
     public override int RowCount() {
-        if (this.preview != null) { return Math.Max(0, this.preview.RowCount - this.firstRow); }
-        return this.Available() && this.sheet != null ? Math.Max(0, this.sheet.RowCount - this.firstRow) : 0;
+        PagedSheetPreview? p = this.preview;
+        if (p != null) { return Math.Max(0, p.RowCount - this.firstRow); }
+        PagedSheet? s = this.sheet;
+        return s != null && s.IsOpen ? Math.Max(0, s.RowCount - this.firstRow) : 0;
     }
 
     public List<int>? OrderRows(List<int> order, List<GridColumn> cols, List<int> groups,
                                 List<SortSpec> keys, out List<int>? ends) {
         ends = null;
-        if (!this.Available() || this.sheet == null) { return null; }
-        if (this.worker == null && order.Count < PagedOrder.RunRows && this.sheet.TemporaryBytes < PagedOrder.RunBytes) {
+        PagedSheet? s = this.sheet;
+        if (s == null || !s.IsOpen) { return null; }
+        if (this.worker == null && order.Count < PagedOrder.RunRows && s.TemporaryBytes < PagedOrder.RunBytes) {
             return null;
         }
         PagedOrder sort = new PagedOrder();
@@ -74,11 +81,14 @@ public class PagedSheetSource : OfficeSheetSource {
 
     private CellValue Value(int row, int col) {
         this.reads = this.reads + 1;
-        if (this.worker != null && (this.reads & 255) == 0) { this.worker.Checkpoint(0); }
+        PagedOrderControl? w = this.worker;
+        if (w != null && (this.reads & 255) == 0) { w.Checkpoint(0); }
         if (!this.CellReady(row, col)) { return CellValue.Blank(); }
-        if (this.preview != null) { return this.preview.GetValue(this.firstRow + row, col); }
-        if (this.sheet == null) { return CellValue.Blank(); }
-        return this.sheet.GetValue(this.firstRow + row, col);
+        PagedSheetPreview? p = this.preview;
+        if (p != null) { return p.GetValue(this.firstRow + row, col); }
+        PagedSheet? s = this.sheet;
+        if (s == null) { return CellValue.Blank(); }
+        return s.GetValue(this.firstRow + row, col);
     }
 
     public override string CellText(int row, int col) {
@@ -111,7 +121,8 @@ public class PagedSheetSource : OfficeSheetSource {
     }
 
     public override bool TrySetCell(int row, int col, string value) {
-        if (this.Previewing() || !this.CellReady(row, col) || value == null || this.sheet == null) { return false; }
+        PagedSheet? s = this.sheet;
+        if (this.Previewing() || !this.CellReady(row, col) || value == null || s == null) { return false; }
         GridColumn c = this.Columns[col];
         if (!c.Editable || c.Type == ColumnType.Computed) { return false; }
         CellValue next = CellValue.Blank();
@@ -128,7 +139,7 @@ public class PagedSheetSource : OfficeSheetSource {
                 next = CellValue.Text(value);
             }
         }
-        this.sheet.SetValue(this.firstRow + row, col, next);
+        s.SetValue(this.firstRow + row, col, next);
         return true;
     }
 }

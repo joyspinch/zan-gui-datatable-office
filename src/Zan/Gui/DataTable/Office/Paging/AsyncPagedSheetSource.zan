@@ -86,29 +86,32 @@ public class AsyncPagedSheetSource : PagedSheetSource, IDisposable {
     }
 
     public bool Opening { get { return this.opening; } }
-    public int OpenLastRow { get { return this.loading == null ? 0 : this.loading.LastRow; } }
-    public long OpenTemporaryBytes { get { return this.loading == null ? 0L : this.loading.TemporaryBytes; } }
-    public string OpenError { get { return this.loading == null ? "" : this.loading.Error; } }
-    public bool OpenCancelled { get { return this.loading != null && this.loading.Cancelled; } }
+    public int OpenLastRow { get { PagedSheetOpen? l = this.loading; return l == null ? 0 : l.LastRow; } }
+    public long OpenTemporaryBytes { get { PagedSheetOpen? l = this.loading; return l == null ? 0L : l.TemporaryBytes; } }
+    public string OpenError { get { PagedSheetOpen? l = this.loading; return l == null ? "" : l.Error; } }
+    public bool OpenCancelled { get { PagedSheetOpen? l = this.loading; return l != null && l.Cancelled; } }
     public override bool Previewing() { return (this.opening && !this.OpenCancelled) || this.awaitingFirstOrder; }
 
     private void ClearPreview() {
-        if (this.preview == null) { return; }
-        this.preview.Dispose();
+        PagedSheetPreview? p = this.preview;
+        if (p == null) { return; }
+        p.Dispose();
         this.preview = null;
         this.bindingChanged = true;
     }
 
     public void CancelOpen() {
-        if (!this.opening || this.loading == null) { return; }
-        this.loading.Cancel();
+        PagedSheetOpen? l = this.loading;
+        if (!this.opening || l == null) { return; }
+        l.Cancel();
         this.ClearPreview();
     }
 
     private void ReceiveOpen() {
         this.opening = false;
         this.bindingChanged = true;
-        PagedSheet? data = this.loading != null ? this.loading.Take() : null;
+        PagedSheetOpen? l = this.loading;
+        PagedSheet? data = l != null ? l.Take() : null;
         this.awaitingFirstOrder = data != null && this.preview != null;
         this.ClearPreview();
         if (data != null) {
@@ -121,8 +124,9 @@ public class AsyncPagedSheetSource : PagedSheetSource, IDisposable {
 
     public override bool PreparePivotInput(out string error) {
         error = "";
-        if (this.opening && this.loading != null) {
-            if (!this.loading.Completed) { return false; }
+        PagedSheetOpen? l = this.loading;
+        if (this.opening && l != null) {
+            if (!l.Completed) { return false; }
             this.ReceiveOpen();
         }
         if (this.OpenCancelled) { error = "已取消打开工作表"; }
@@ -131,15 +135,17 @@ public class AsyncPagedSheetSource : PagedSheetSource, IDisposable {
     }
 
     public override bool WaitForPivotInput(int timeoutMs) {
-        return !this.opening || this.loading == null || this.loading.Wait(timeoutMs);
+        PagedSheetOpen? l = this.loading;
+        return !this.opening || l == null || l.Wait(timeoutMs);
     }
 
     public override bool Poll() {
-        if (this.opening && this.loading != null) {
-            if (this.loading.Completed) {
+        PagedSheetOpen? l = this.loading;
+        if (this.opening && l != null) {
+            if (l.Completed) {
                 this.ReceiveOpen();
             } else {
-                PagedSheetPreview? next = this.loading.TakePreview();
+                PagedSheetPreview? next = l.TakePreview();
                 if (next != null) {
                     if (next.RowCount <= this.firstRow) {
                         next.Dispose();
@@ -151,8 +157,8 @@ public class AsyncPagedSheetSource : PagedSheetSource, IDisposable {
                 }
             }
         }
-        if (this.running != null && this.running.done.Load() != 0) {
-            PagedOrderJob job = this.running;
+        PagedOrderJob? job = this.running;
+        if (job != null && job.done.Load() != 0) {
             this.running = null;
             if (!job.control.IsCancelled()) {
                 this.error = job.error;
@@ -178,16 +184,19 @@ public class AsyncPagedSheetSource : PagedSheetSource, IDisposable {
         this.awaitingFirstOrder = false;
         this.opening = false;
         this.bindingChanged = true;
-        if (this.loading != null) {
-            this.loading.Dispose();
-            if (this.sheet != null) { this.sheet.Dispose(); }
+        PagedSheetOpen? l = this.loading;
+        if (l != null) {
+            l.Dispose();
+            PagedSheet? s = this.sheet;
+            if (s != null) { s.Dispose(); }
         }
         this.sheet = null;
     }
 
     public int OrderProgress {
         get {
-            if (this.running != null && !this.running.control.IsCancelled()) { return this.running.control.Progress(); }
+            PagedOrderJob? job = this.running;
+            if (job != null && !job.control.IsCancelled()) { return job.control.Progress(); }
             return this.DataComplete() ? 100 : 0;
         }
     }
@@ -198,20 +207,26 @@ public class AsyncPagedSheetSource : PagedSheetSource, IDisposable {
     public override bool CanExport() { return this.DataComplete(); }
 
     public void CancelOrder() {
-        if (this.running == null) { return; }
-        this.running.control.Cancel();
+        PagedOrderJob? job = this.running;
+        if (job == null) { return; }
+        job.control.Cancel();
         this.cancelled = true;
     }
 
     public bool StartBackgroundOrder(List<int> groups, List<SortSpec> sorts) {
-        if (!this.Available() || this.sheet == null) { return false; }
+        PagedSheet? s = this.sheet;
+        if (!this.Available() || s == null) { return false; }
         this.CancelOrder();
         this.cancelled = false;
         this.error = "";
         this.pending = true;
         PagedSheet? reader = null;
         try {
-            reader = this.sheet.OpenReader();
+            reader = s.OpenReader();
+            if (reader == null) {
+                this.error = "DataTable: cannot open order reader";
+                return false;
+            }
             PagedOrderJob next = new PagedOrderJob(reader, this.firstRow, this.Columns, groups, sorts);
             if (Thread.Start(next.Run)) {
                 reader = null;

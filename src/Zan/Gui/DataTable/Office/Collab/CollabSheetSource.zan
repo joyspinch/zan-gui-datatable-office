@@ -82,7 +82,7 @@ public class CollabSheetSource : WorkbookSource {
         Sheet? sheet = this.CurrentSheet();
         if (sheet == null || sheet != this.seenSheet || sheet.Revision() != this.seenRevision
             || this.firstRow != this.seenFirstRow) { return null; }
-        List<long> keys = sheet.CellEditsSince(this.changedSince);
+        List<long>? keys = sheet.CellEditsSince(this.changedSince);
         if (keys == null) { return null; }
         List<OfficeSourceCell> cells = new List<OfficeSourceCell>();
         for (int i = 0; i < keys.Count; i = i + 1) {
@@ -109,14 +109,14 @@ public class CollabSheetSource : WorkbookSource {
             CellEditOp e = edits[i];
             int colIdx = -1;
             for (int c = 0; c < this.Columns.Count; c = c + 1) {
-                if (this.Columns[c].Key == e.ColKey) { colIdx = c; break; }
+                if (this.Columns[c].Key == e.ColumnKey) { colIdx = c; break; }
             }
             if (colIdx < 0) { return false; }
             CellValue? v = this.EditValue(sh, e.RowIndex, colIdx, e.NewValue);
             if (v == null || this.CellEditText(e.RowIndex, colIdx) != e.OldValue
                 || !batch.Add(this.firstRow + e.RowIndex, colIdx, v)) { return false; }
         }
-        CollabOp op = batch.Build(sh.id);
+        CollabOp? op = batch.Build(sh.id);
         return op != null && this.Submit(op);
     }
 

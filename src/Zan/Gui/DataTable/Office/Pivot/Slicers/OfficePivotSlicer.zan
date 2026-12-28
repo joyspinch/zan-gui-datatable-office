@@ -30,7 +30,8 @@ public class OfficePivotSlicer : Node {
     public Node Status = new Node(NodeKind.Text);
 
     public bool WaitForItemsBatch(int timeoutMs) {
-        return this.pending == null || this.pending.scan.WaitForBatch(timeoutMs);
+        PivotScanJob? p = this.pending;
+        return p == null || p.scan.WaitForBatch(timeoutMs);
     }
     public bool ItemsBusy { get { return this.pending != null; } }
 
@@ -147,7 +148,8 @@ public class OfficePivotSlicer : Node {
     }
 
     private bool Current() {
-        if (this.sheet != this.CommonSheet() || (this.sheet != null && this.revision != this.sheet.Revision())) {
+        PivotInput? sh = this.sheet;
+        if (sh != this.CommonSheet() || (sh != null && this.revision != sh.Revision())) {
             return false;
         }
         if (this.versions.Count != this.tables.Count) { return false; }
@@ -174,7 +176,8 @@ public class OfficePivotSlicer : Node {
     public void SearchAsync(string text) { this.BeginItems(true, text != null ? text : "", true); }
 
     private void ResetItems() {
-        if (this.pending != null) { this.pending.scan.Cancel(); }
+        PivotScanJob? p = this.pending;
+        if (p != null) { p.scan.Cancel(); }
         this.pending = null;
         this.LoadButton.Visible = false;
         this.ready = false;
@@ -212,9 +215,10 @@ public class OfficePivotSlicer : Node {
         this.searchBar.Visible = false;
         this.versions.Clear();
         for (int i = 0; i < this.tables.Count; i = i + 1) { this.versions.Add(this.tables[i].PivotConfiguration); }
-        this.sheet = this.CommonSheet();
-        if (this.sheet == null) { this.Status.Text = "工作表不可用"; return; }
-        this.revision = this.sheet.Revision();
+        PivotInput? sh = this.CommonSheet();
+        this.sheet = sh;
+        if (sh == null) { this.Status.Text = "工作表不可用"; return; }
+        this.revision = sh.Revision();
         PivotTableDef? primary = this.tables[0].GetPivotDefinition();
         if (primary == null) { this.Status.Text = "透视表定义不可用"; return; }
         for (int i = 0; i < this.tables.Count; i = i + 1) {
@@ -233,7 +237,7 @@ public class OfficePivotSlicer : Node {
         this.LoadButton.Text = "取消加载";
         this.LoadButton.Visible = background;
         this.Status.Text = "正在加载筛选项…";
-        this.pending = new PivotScanJob(PivotRecordScan.Candidates(this.sheet, primary, this.field, query), background);
+        this.pending = new PivotScanJob(PivotRecordScan.Candidates(sh, primary, this.field, query), background);
         this.PollItems();
     }
 
@@ -246,9 +250,10 @@ public class OfficePivotSlicer : Node {
             this.Status.Text = "数据或设置已变更";
             return false;
         }
-        if (this.pending == null) { return this.ready; }
-        if (!this.pending.Advance(this.tables[0].OnRequestRedraw)) { return false; }
-        PivotRecordScan scan = this.pending.scan;
+        PivotScanJob? p = this.pending;
+        if (p == null) { return this.ready; }
+        if (!p.Advance(this.tables[0].OnRequestRedraw)) { return false; }
+        PivotRecordScan scan = p.scan;
         this.pending = null;
         this.LoadButton.Visible = false;
         if (scan.Error != "") { this.Status.Text = scan.Error; return false; }

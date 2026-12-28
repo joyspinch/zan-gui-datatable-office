@@ -15,7 +15,7 @@ internal static class PivotReport {
             return false;
         }
         Workbook book = new Workbook();
-        Sheet sheet = book.SheetAt(0);
+        Sheet? sheet = book.SheetAt(0);
         if (sheet == null) { error = "无法创建工作表"; return false; }
         PivotGridResult grid = source.grid;
         sheet.freezeRows = grid.headerRowCount;
@@ -42,7 +42,7 @@ internal static class PivotReport {
                     if (!source.CanExport()) { rows.Abort("透视结果已过期或没有导出权限"); return; }
                     rows.BeginRow(0, false, false);
                     for (int c = 0; c < grid.colCount; c = c + 1) {
-                        PivotCellOut cell = source.At(r, c);
+                        PivotCellOut? cell = source.At(r, c);
                         if (cell == null) { rows.WriteCell(CellValue.Blank(), 0); }
                         else if (cell.isNumber) {
                             string key = (cell.isTotal ? "T" : "N") + cell.numFmt;
