@@ -1,212 +1,208 @@
 using System;
 using System.Collections.Generic;
-using Zan.Gui;
-using Zan.Gui.Widget;
+using Zan.Gui.Core;
 using Zan.Gui.DataTable.Office.Pivot;
 using Zan.Office.Core;
 
 namespace Zan.Gui.DataTable.Office.Pivot.Fields;
 
-internal class ApplyPivotFields {
-    internal weak OfficePivotFields owner;
-    internal void Next() {
-        OfficePivotFields panel = this.owner;
-        if (panel != null) { panel.NextFields(); }
-    }
-    internal void Run() {
-        OfficePivotFields panel = this.owner;
-        if (panel != null) { panel.Apply(); }
-    }
-}
-
-// 用户先调整草稿，点击应用后一次性替换定义。未指定统一格式时保留原指标的顺序、名称和格式。
-public class OfficePivotFields : Flex {
+// 透视字段配置面板（Zan.Gui v2 Node 树实现）：支持行/列/值多选、字段快捷切换、汇总方式与显示方式设置。
+public class OfficePivotFields : Node {
     private OfficePivotTable table;
     private int version;
     private int offset;
-    private int dragging = -1;
-    private int gesture;
     private List<int> rows = new List<int>();
     private List<int> columns = new List<int>();
-    public Flex Handles = Flex.Wrapped();
-    public SelectBox RowFields = SelectBox.Multi("选择行维度");
-    public SelectBox ColumnFields = SelectBox.Multi("选择列维度");
-    public SelectBox Values = SelectBox.Multi("选择值字段");
-    public SelectBox Aggregate = new SelectBox("汇总方式");
-    public SelectBox Display = new SelectBox("显示方式");
-    public Button ApplyButton = new Button("应用透视设置");
-    public Label Status = new Label("");
 
-    public OfficePivotFields(OfficePivotTable table) : base() {
-        this.SetDirectionText("column");
+    public Node Handles = new Node(NodeKind.Row);
+    public Node RowFields = new Node(NodeKind.Select);
+    public Node ColumnFields = new Node(NodeKind.Select);
+    public Node Values = new Node(NodeKind.Select);
+    public Node Aggregate = new Node(NodeKind.Select);
+    public Node Display = new Node(NodeKind.Select);
+    public Node ApplyButton = new Node(NodeKind.Button);
+    public Node Status = new Node(NodeKind.Text);
+
+    public OfficePivotFields(OfficePivotTable table) : base(NodeKind.Column) {
         this.Gap = 8;
         this.table = table;
-        this.Add(new Label("将字段拖到行、列或值，也可以直接多选").Bold());
+
+        Node title = new Node(NodeKind.Text);
+        title.Text = "透视字段配置（选择行、列与值字段）";
+        this.Add(title);
+
         this.Handles.Gap = 4;
         this.Add(this.Handles);
-        this.AddPicker("行", this.RowFields);
-        this.AddPicker("列", this.ColumnFields);
-        this.AddPicker("值", this.Values);
-        this.Aggregate.AddOption("保留设置，新增按求和");
-        this.Aggregate.AddOption("求和");
-        this.Aggregate.AddOption("计数");
-        this.Aggregate.AddOption("平均值");
-        this.Aggregate.AddOption("最大值");
-        this.Aggregate.AddOption("最小值");
-        this.Display.AddOption("保留显示方式");
-        this.Display.AddOption("原始值");
-        this.Display.AddOption("总计占比");
-        this.Display.AddOption("行占比");
-        this.Display.AddOption("列占比");
+
+        this.InitPicker("行", this.RowFields, "选择行维度");
+        this.InitPicker("列", this.ColumnFields, "选择列维度");
+        this.InitPicker("值", this.Values, "选择值字段");
+
+        this.Aggregate.Placeholder = "汇总方式";
+        this.Aggregate.Items.Add("保留设置，新增按求和");
+        this.Aggregate.Items.Add("求和");
+        this.Aggregate.Items.Add("计数");
+        this.Aggregate.Items.Add("平均值");
+        this.Aggregate.Items.Add("最大值");
+        this.Aggregate.Items.Add("最小值");
+        this.Aggregate.SelectedIndex = 0;
+
+        this.Display.Placeholder = "显示方式";
+        this.Display.Items.Add("保留显示方式");
+        this.Display.Items.Add("原始值");
+        this.Display.Items.Add("总计占比");
+        this.Display.Items.Add("行占比");
+        this.Display.Items.Add("列占比");
+        this.Display.SelectedIndex = 0;
+
         this.Add(this.Aggregate);
         this.Add(this.Display);
-        ApplyPivotFields action = new ApplyPivotFields();
-        action.owner = this;
-        this.ApplyButton.Click.Add(action.Run);
+
+        this.ApplyButton.Text = "应用透视设置";
+        weak OfficePivotFields self = this;
+        this.ApplyButton.OnClick = () => {
+            OfficePivotFields? panel = self;
+            if (panel != null) { panel.Apply(); }
+        };
         this.Add(this.ApplyButton);
         this.Add(this.Status);
         this.Reload();
     }
 
-    private void AddPicker(string label, SelectBox picker) {
-        this.Add(new Label(label));
-        picker.Filterable(true);
-        picker.Clearable(true);
+    private void InitPicker(string label, Node picker, string placeholder) {
+        Node lbl = new Node(NodeKind.Text);
+        lbl.Text = label;
+        this.Add(lbl);
+        picker.MultiSelect = true;
+        picker.Filterable = true;
+        picker.Clearable = true;
+        picker.Placeholder = placeholder;
         this.Add(picker);
     }
 
-    public override void Arrange(int x, int y, int width, int height) {
-        if (this.table.PivotConfiguration != this.version || this.table.CanConfigurePivot() != (this.Values.SelectCount() > 0)) {
-            this.Reload();
-        }
-        base.Arrange(x, y, width, height);
-    }
-
-    // 一次只创建六个抓手，宽工作表仍可直接在目标选择框中搜索。
     private void ShowFields() {
-        this.dragging = -1;
-        this.Handles.RemoveAll();
-        int count = this.Values.SelectCount();
+        this.Handles.Children.Clear();
+        int count = this.Values.Items.Count;
         for (int i = this.offset; i < count && i < this.offset + 6; i = i + 1) {
-            this.Handles.Add(new Button(this.Values.OptionLabel(i)));
+            Node btn = new Node(NodeKind.Button);
+            btn.Text = this.Values.Items[i];
+            int captured = i;
+            weak OfficePivotFields self = this;
+            btn.OnClick = () => {
+                OfficePivotFields? panel = self;
+                if (panel != null) { panel.ToggleFieldToRow(captured); }
+            };
+            this.Handles.Add(btn);
         }
         if (count > 6) {
-            Button next = new Button("换一组");
-            ApplyPivotFields action = new ApplyPivotFields();
-            action.owner = this;
-            next.Click.Add(action.Next);
+            Node next = new Node(NodeKind.Button);
+            next.Text = "换一组";
+            weak OfficePivotFields self = this;
+            next.OnClick = () => {
+                OfficePivotFields? panel = self;
+                if (panel != null) { panel.NextFields(); }
+            };
             this.Handles.Add(next);
         }
     }
 
-    internal void NextFields() {
-        this.offset = this.offset + 6;
-        if (this.offset >= this.Values.SelectCount()) { this.offset = 0; }
-        this.ShowFields();
-        this.RequestRedraw();
-    }
-
-    private static void AppendField(List<int> fields, int field) {
-        fields.Remove(field);
-        fields.Add(field);
-    }
-
-    // 同一手势才允许放置，拖出面板取消后不能遗留待放置的字段。
-    public override void OnPreviewRoutedEvent(RoutedEventArgs e) {
-        base.OnPreviewRoutedEvent(e);
-        if (e.handled) { return; }
-        if (e.eventName == "DragStart") {
-            this.dragging = -1;
-            for (int i = 0; i < 6 && this.offset + i < this.Values.SelectCount(); i = i + 1) {
-                if (this.Handles.ChildAt(i).ContainsInputControl(e.originalSource)) {
-                    this.gesture = e.gestureTicket;
-                    this.dragging = this.offset + i;
-                    return;
-                }
-            }
+    public void ToggleFieldToRow(int field) {
+        if (field < 0 || field >= this.Values.Items.Count) { return; }
+        this.ColumnFields.SelectedIndices.Remove(field);
+        this.columns.Remove(field);
+        if (!this.RowFields.SelectedIndices.Contains(field)) {
+            this.RowFields.SelectedIndices.Add(field);
         }
-        if (e.eventName != "Drop" || this.dragging < 0) { return; }
-        int field = this.dragging;
-        this.dragging = -1;
-        if (this.gesture != e.gestureTicket || e.gestureApp != this.App || !this.table.CanConfigurePivot()
-            || this.version != this.table.PivotConfiguration) { return; }
-        if (this.RowFields.ContainsPoint(e.x, e.y)) {
-            this.ColumnFields.SetChecked(field, false);
-            this.RowFields.SetChecked(field, true);
-            this.columns.Remove(field);
-            OfficePivotFields.AppendField(this.rows, field);
-        } else if (this.ColumnFields.ContainsPoint(e.x, e.y)) {
-            this.RowFields.SetChecked(field, false);
-            this.ColumnFields.SetChecked(field, true);
-            this.rows.Remove(field);
-            OfficePivotFields.AppendField(this.columns, field);
-        } else if (this.Values.ContainsPoint(e.x, e.y)) {
-            this.Values.SetChecked(field, true);
-        } else { return; }
-        this.Status.Text.Set("已调整草稿，点击应用生效");
-        this.RequestRedraw();
-        e.Handle();
+        this.rows.Remove(field);
+        this.rows.Add(field);
+        this.Status.Text = "已调整草稿，点击应用生效";
+    }
+
+    public void NextFields() {
+        this.offset = this.offset + 6;
+        if (this.offset >= this.Values.Items.Count) { this.offset = 0; }
+        this.ShowFields();
     }
 
     public void Reload() {
         this.offset = 0;
         this.rows.Clear();
         this.columns.Clear();
-        this.RowFields.SetOpen(false);
-        this.ColumnFields.SetOpen(false);
-        this.Values.SetOpen(false);
-        this.RowFields.ClearOptions();
-        this.ColumnFields.ClearOptions();
-        this.Values.ClearOptions();
-        this.Aggregate.SetIndex(0);
-        this.Display.SetIndex(0);
+        this.RowFields.Expanded = false;
+        this.ColumnFields.Expanded = false;
+        this.Values.Expanded = false;
+        this.RowFields.Items.Clear();
+        this.ColumnFields.Items.Clear();
+        this.Values.Items.Clear();
+        this.RowFields.SelectedIndices.Clear();
+        this.ColumnFields.SelectedIndices.Clear();
+        this.Values.SelectedIndices.Clear();
+        this.Aggregate.SelectedIndex = 0;
+        this.Display.SelectedIndex = 0;
         this.version = this.table.PivotConfiguration;
-        PivotTableDef pt = this.table.GetPivotDefinition();
-        if (pt == null) { this.ShowFields(); this.Status.Text.Set("工作表不可用"); return; }
-        foreach (string name in pt.fieldNames) {
-            this.RowFields.AddOption(name);
-            this.ColumnFields.AddOption(name);
-            this.Values.AddOption(name);
+        PivotTableDef? pt = this.table.GetPivotDefinition();
+        if (pt == null) {
+            this.ShowFields();
+            this.Status.Text = "工作表不可用";
+            return;
+        }
+        for (int i = 0; i < pt.fieldNames.Count; i = i + 1) {
+            string name = pt.fieldNames[i];
+            this.RowFields.Items.Add(name);
+            this.ColumnFields.Items.Add(name);
+            this.Values.Items.Add(name);
         }
         this.ShowFields();
         this.rows = pt.rowFields;
         this.columns = pt.colFields;
-        foreach (int field in pt.rowFields) { this.RowFields.SetChecked(field, true); }
-        foreach (int field in pt.colFields) { this.ColumnFields.SetChecked(field, true); }
-        foreach (PivotValueField value in pt.valueFields) { this.Values.SetChecked(value.fieldIndex, true); }
-        this.Status.Text.Set("");
+        for (int i = 0; i < pt.rowFields.Count; i = i + 1) { this.RowFields.SelectedIndices.Add(pt.rowFields[i]); }
+        for (int i = 0; i < pt.colFields.Count; i = i + 1) { this.ColumnFields.SelectedIndices.Add(pt.colFields[i]); }
+        for (int i = 0; i < pt.valueFields.Count; i = i + 1) { this.Values.SelectedIndices.Add(pt.valueFields[i].fieldIndex); }
+        this.Status.Text = "";
     }
 
     private static List<int> Ordered(List<int> original, List<int> chosen) {
         List<int> result = new List<int>();
-        foreach (int i in original) { if (chosen.Contains(i)) { result.Add(i); } }
-        foreach (int i in chosen) { if (!result.Contains(i)) { result.Add(i); } }
+        for (int i = 0; i < original.Count; i = i + 1) {
+            if (chosen.Contains(original[i])) { result.Add(original[i]); }
+        }
+        for (int i = 0; i < chosen.Count; i = i + 1) {
+            if (!result.Contains(chosen[i])) { result.Add(chosen[i]); }
+        }
         return result;
     }
 
     public bool Apply() {
-        PivotTableDef pt = this.table.GetPivotDefinition();
+        PivotTableDef? pt = this.table.GetPivotDefinition();
         if (pt == null || this.version != this.table.PivotConfiguration) {
             this.Reload();
-            this.Status.Text.Set("透视设置已变更，请重新选择");
+            this.Status.Text = "透视设置已变更，请重新选择";
             return false;
         }
-        List<int> values = this.Values.ValueIdxs();
-        if (values.Count == 0) { this.Status.Text.Set("请至少选择一个值字段"); return false; }
-        pt.rowFields = OfficePivotFields.Ordered(this.rows, this.RowFields.ValueIdxs());
-        pt.colFields = OfficePivotFields.Ordered(this.columns, this.ColumnFields.ValueIdxs());
-        foreach (int index in pt.rowFields) {
-            if (pt.colFields.Contains(index)) { this.Status.Text.Set("行和列不能重复使用同一维度"); return false; }
+        List<int> values = this.Values.SelectedIndices;
+        if (values.Count == 0) {
+            this.Status.Text = "请至少选择一个值字段";
+            return false;
+        }
+        pt.rowFields = OfficePivotFields.Ordered(this.rows, this.RowFields.SelectedIndices);
+        pt.colFields = OfficePivotFields.Ordered(this.columns, this.ColumnFields.SelectedIndices);
+        for (int i = 0; i < pt.rowFields.Count; i = i + 1) {
+            if (pt.colFields.Contains(pt.rowFields[i])) {
+                this.Status.Text = "行和列不能重复使用同一维度";
+                return false;
+            }
         }
         List<PivotValueField> chosen = new List<PivotValueField>();
         List<int> existing = new List<int>();
-        foreach (PivotValueField v in pt.valueFields) {
+        for (int i = 0; i < pt.valueFields.Count; i = i + 1) {
+            PivotValueField v = pt.valueFields[i];
             if (values.Contains(v.fieldIndex)) { chosen.Add(v); existing.Add(v.fieldIndex); }
         }
-        foreach (int index in values) {
-            if (!existing.Contains(index)) { chosen.Add(new PivotValueField(index, "", PivotAggKind.Sum)); }
+        for (int i = 0; i < values.Count; i = i + 1) {
+            if (!existing.Contains(values[i])) { chosen.Add(new PivotValueField(values[i], "", PivotAggKind.Sum)); }
         }
-        foreach (PivotValueField v in chosen) {
+        for (int i = 0; i < chosen.Count; i = i + 1) {
+            PivotValueField v = chosen[i];
             if (this.Aggregate.SelectedIndex > 0) { v.agg = (PivotAggKind)(this.Aggregate.SelectedIndex - 1); }
             if (this.Display.SelectedIndex > 0) {
                 v.showAs = (PivotShowAs)(this.Display.SelectedIndex - 1);
@@ -218,8 +214,14 @@ public class OfficePivotFields : Flex {
         this.version = this.table.PivotConfiguration;
         this.rows = pt.rowFields;
         this.columns = pt.colFields;
-        this.Status.Text.Set(this.table.PivotError);
-        this.table.RequestRedraw();
+        this.Status.Text = this.table.PivotError;
         return applied;
+    }
+
+    public void DisposeBindings() {
+        this.ApplyButton.OnClick = null;
+        for (int i = 0; i < this.Handles.Children.Count; i = i + 1) {
+            this.Handles.Children[i].OnClick = null;
+        }
     }
 }

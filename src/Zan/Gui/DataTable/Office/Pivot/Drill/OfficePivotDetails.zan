@@ -1,17 +1,19 @@
 using System;
 using System.Collections.Generic;
 using Zan.Gui;
-using Zan.Gui.DataTable;
+using Zan.Gui.DataTable.Engine;
+using Zan.Gui.DataTable.View;
+using Zan.Gui.DataTable.Office.Sources;
 using Zan.Gui.DataTable.Office.Pivot;
 using Zan.Office.Core;
 using Zan.Office.Format;
 
 namespace Zan.Gui.DataTable.Office.Pivot.Drill;
 
-internal class PivotDetailSource : DataSource {
+internal class PivotDetailSource : OfficeSheetSource {
     private OfficePivotTable table;
     private OfficePivotSource snapshot;
-    private PivotInput sheet;
+    private PivotInput? sheet;
     private int firstColumn;
     private int width;
     private List<int> rows;
@@ -25,7 +27,7 @@ internal class PivotDetailSource : DataSource {
         this.rows = rows;
     }
 
-    public override bool UsesPositionKeys() { return true; }
+    public override PivotInput? PivotSheet() { return this.sheet; }
     public override bool DataComplete() {
         return this.table.source == this.snapshot && this.snapshot.DataComplete();
     }
@@ -35,8 +37,9 @@ internal class PivotDetailSource : DataSource {
         return row >= 0 && col >= 0 && col < this.width && row < this.RowCount();
     }
     public override bool TrySetCell(int row, int col, string value) { return false; }
+
     public override string CellText(int row, int col) {
-        if (!this.CellReady(row, col)) { return ""; }
+        if (!this.CellReady(row, col) || this.sheet == null) { return ""; }
         int r = this.rows[row];
         int c = this.firstColumn + col;
         CellValue value = this.sheet.GetCellValue(r, c);
@@ -44,40 +47,31 @@ internal class PivotDetailSource : DataSource {
         if (value.kind == CellValueKind.Text) { return value.text; }
         return FormatCode.FormatCell(value, this.table.detail.PivotNumberFormat(r, c));
     }
+
     public override double CellReal(int row, int col) {
-        if (!this.CellReady(row, col)) { return 0.0; }
+        if (!this.CellReady(row, col) || this.sheet == null) { return 0.0; }
         CellValue v = this.sheet.GetCellValue(this.rows[row], this.firstColumn + col);
         return v.kind == CellValueKind.Number ? v.number : 0.0;
     }
+
     public override int CellNum(int row, int col) { return (int)this.CellReal(row, col); }
+
     public override bool CellBool(int row, int col) {
-        if (!this.CellReady(row, col)) { return false; }
+        if (!this.CellReady(row, col) || this.sheet == null) { return false; }
         CellValue v = this.sheet.GetCellValue(this.rows[row], this.firstColumn + col);
         return v.kind == CellValueKind.Bool && v.flag;
     }
 }
 
-internal class PivotDrillAction {
-    internal weak OfficePivotDetails owner;
-    internal void Run() {
-        OfficePivotDetails view = this.owner;
-        if (view != null) {
-            int row = view.table.state.HitRow();
-            int col = view.table.state.HitCol();
-            if (view.table.LargeSource()) { view.OpenCellAsync(row, col); }
-            else { view.OpenCell(row, col); }
-        }
-    }
-}
-
 // 可直接加入标准布局。只保存当前下钻的行号，按可见单元格读取原始工作表。
-public class OfficePivotDetails : DataTableControl {
+public class OfficePivotDetails : DataGridWidget {
     internal OfficePivotTable table;
-    private Action handler;
-    private PivotScanJob pending;
-    private OfficePivotSource snapshot;
-    private PivotTableDef definition;
+    internal OfficeSheetSource? source = null;
+    private PivotScanJob? pending = null;
+    private OfficePivotSource? snapshot = null;
+    private PivotTableDef? definition = null;
     private string failure = "";
+
     public bool WaitForDetailsBatch(int timeoutMs) {
         return this.pending == null || this.pending.scan.WaitForBatch(timeoutMs);
     }
@@ -86,15 +80,20 @@ public class OfficePivotDetails : DataTableControl {
 
     public OfficePivotDetails(OfficePivotTable table) : base() {
         this.table = table;
-        PivotDrillAction action = new PivotDrillAction();
-        action.owner = this;
-        this.handler = action.Run;
-        table.CellDoubleClick.Add(this.handler);
+        this.ShowRowCheckbox = false;
+        this.ShowGroupPanel = false;
+        weak OfficePivotDetails self = this;
+        table.OnCellDoubleClick = (int row, int col) => {
+            OfficePivotDetails? view = self;
+            if (view == null) { return; }
+            if (view.table.LargeSource()) { view.OpenCellAsync(row, col); }
+            else { view.OpenCell(row, col); }
+        };
         this.CloseDetails();
     }
 
     public void Disconnect() {
-        this.table.CellDoubleClick.Remove(this.handler);
+        this.table.OnCellDoubleClick = null;
         this.CloseDetails();
     }
 
@@ -106,24 +105,40 @@ public class OfficePivotDetails : DataTableControl {
         this.failure = "";
     }
 
+    private void BindDetailSource(List<GridColumn> cols, OfficeSheetSource src) {
+        this.source = src;
+        GridModel next = new GridModel();
+        next.ShowSummaryFooter = false;
+        for (int i = 0; i < cols.Count; i = i + 1) { next.AddColumn(cols[i]); }
+        int rc = src.RowCount();
+        for (int r = 0; r < rc; r = r + 1) {
+            GridRow gr = new GridRow(r.ToString());
+            for (int c = 0; c < cols.Count; c = c + 1) {
+                gr.Set(cols[c].Key, src.CellText(r, c));
+            }
+            next.AddRow(gr);
+        }
+        next.Refresh();
+        this.Model = next;
+    }
+
     public void CloseDetails() {
         this.ResetScan();
-        this.Bind(new List<DataColumn>(), new UnavailablePivotSource());
-        this.RequestRedraw();
+        this.BindDetailSource(new List<GridColumn>(), new UnavailablePivotSource());
     }
 
     public bool OpenCell(int row, int col) { return this.BeginDetails(row, col, false); }
     public bool OpenCellAsync(int row, int col) { return this.BeginDetails(row, col, true); }
 
     private bool BeginDetails(int row, int col, bool background) {
-        OfficePivotSource data = this.table.source as OfficePivotSource;
+        OfficePivotSource? data = this.table.source as OfficePivotSource;
         if (data == null || this.table.PivotBusy || !data.CellReady(row, col) || col < data.grid.rowLabelColCount) {
             this.CloseDetails();
             return false;
         }
         int r = row + data.grid.headerRowCount;
-        PivotCellOut cell = data.At(r, col);
-        PivotTableDef pt = this.table.GetPivotDefinition();
+        PivotCellOut? cell = data.At(r, col);
+        PivotTableDef? pt = this.table.GetPivotDefinition();
         if (cell == null || !cell.isNumber || pt == null) { this.CloseDetails(); return false; }
         if (background) { this.CloseDetails(); } else { this.ResetScan(); }
         this.snapshot = data;
@@ -136,21 +151,20 @@ public class OfficePivotDetails : DataTableControl {
     private PivotRecordScan MatchCell(OfficePivotSource snapshot, PivotTableDef pt, int row, int col) {
         int labels = snapshot.grid.rowLabelColCount;
         int first = col - (col - labels) % pt.valueFields.Count;
-        // 从各级原始标签取值，不能拆分显示用的 band，也不能以文字“总计”判定汇总。
         List<int> fields = new List<int>();
         List<string> labelsToMatch = new List<string>();
-        var rowHead = snapshot.At(row, 0);
+        PivotCellOut? rowHead = snapshot.At(row, 0);
         if (rowHead != null && !rowHead.isTotal) {
             for (int i = 0; i < pt.rowFields.Count; i = i + 1) {
-                var rc = snapshot.At(row, i);
+                PivotCellOut? rc = snapshot.At(row, i);
                 fields.Add(pt.rowFields[i]);
                 labelsToMatch.Add(rc != null ? rc.textVal : "");
             }
         }
-        var colHead = snapshot.At(0, first);
+        PivotCellOut? colHead = snapshot.At(0, first);
         if (colHead != null && !colHead.isTotal) {
             for (int i = 0; i < pt.colFields.Count; i = i + 1) {
-                var cc = snapshot.At(i, first);
+                PivotCellOut? cc = snapshot.At(i, first);
                 fields.Add(pt.colFields[i]);
                 labelsToMatch.Add(cc != null ? cc.textVal : "");
             }
@@ -160,36 +174,38 @@ public class OfficePivotDetails : DataTableControl {
 
     public bool PollDetails() {
         if (this.pending == null) {
-            if (this.source.DataComplete()) { return true; }
-            if (this.columns.Count > 0) { this.CloseDetails(); }
+            if (this.source != null && this.source.DataComplete()) { return true; }
+            if (this.Model.Columns.Count > 0) { this.CloseDetails(); }
             return false;
         }
-        if (this.table.source != this.snapshot || !this.snapshot.DataComplete()) {
+        if (this.snapshot == null || this.table.source != this.snapshot || !this.snapshot.DataComplete()) {
             this.CloseDetails();
             this.failure = "透视结果已失效，请重新下钻";
             return false;
         }
-        if (!this.pending.Advance(this.App)) { return false; }
+        if (!this.pending.Advance(this.table.OnRequestRedraw)) { return false; }
         PivotRecordScan scan = this.pending.scan;
         if (scan.Error != "") { this.CloseDetails(); this.failure = scan.Error; return false; }
-        PivotTableDef pt = this.definition;
-        PivotDetailSource source = new PivotDetailSource(this.table, this.snapshot, pt, scan.Rows);
+        PivotTableDef? pt = this.definition;
+        if (pt == null) { this.CloseDetails(); return false; }
+        PivotDetailSource detailSrc = new PivotDetailSource(this.table, this.snapshot, pt, scan.Rows);
         this.pending = null;
         this.snapshot = null;
         this.definition = null;
-        List<DataColumn> cols = new List<DataColumn>();
-        foreach (string title in pt.fieldNames) {
-            DataColumn field = DataColumn.Text(title, 128);
-            field.editable = false;
+        List<GridColumn> cols = new List<GridColumn>();
+        for (int i = 0; i < pt.fieldNames.Count; i = i + 1) {
+            GridColumn field = new GridColumn("f" + i.ToString(), pt.fieldNames[i], ColumnType.Text, 128);
+            field.Editable = false;
             cols.Add(field);
         }
-        this.Bind(cols, source);
-        this.RequestRedraw();
+        this.BindDetailSource(cols, detailSrc);
         return true;
     }
 
-    protected override void BeforePrepareVisualTree() { this.PollDetails(); }
-    public override void OnPaint(App app) {
-        if (this.source != null && this.source.DataComplete()) { base.OnPaint(app); }
+    public override void Paint(PaintContext ctx, Theme theme, int x, int y, int w, int h, int scale) {
+        this.PollDetails();
+        if (this.source != null && this.source.DataComplete()) {
+            base.Paint(ctx, theme, x, y, w, h, scale);
+        }
     }
 }

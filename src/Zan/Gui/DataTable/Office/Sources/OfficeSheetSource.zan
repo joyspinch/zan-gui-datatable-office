@@ -1,13 +1,119 @@
-using Zan.Gui.DataTable;
+using System;
+using System.Collections.Generic;
+using Zan.Gui.DataTable.Engine;
 using Zan.Office.Core;
 
 namespace Zan.Gui.DataTable.Office.Sources;
 
+public class OfficeSourceCell {
+    public int Row;
+    public int Col;
+
+    public OfficeSourceCell(int row, int col) {
+        this.Row = row;
+        this.Col = col;
+    }
+}
+
 // 明细控件的行偏移、列配置不改变透视源的绝对坐标。源关闭或访问权失效时返回 null。
-public abstract class OfficeSheetSource : DataSource {
-    public abstract PivotInput PivotSheet();
+public abstract class OfficeSheetSource : IDataSource {
+    public List<GridColumn> Columns = new List<GridColumn>();
+
+    public abstract PivotInput? PivotSheet();
+
     // 打开中的表允许透视宿主接收已完成的输入，不能消耗明细表的变更通知。
-    public virtual bool PreparePivotInput(out string error) { error = ""; return true; }
+    public virtual bool PreparePivotInput(out string error) {
+        error = "";
+        return true;
+    }
+
     public virtual bool WaitForPivotInput(int timeoutMs) { return true; }
     public virtual string PivotNumberFormat(int row, int col) { return "General"; }
+
+    public virtual int RowCount() { return 0; }
+    public virtual bool DataComplete() { return true; }
+    public virtual bool CanExport() { return this.DataComplete(); }
+    public virtual bool CellReady(int row, int col) {
+        return row >= 0 && row < this.RowCount() && col >= 0 && col < this.Columns.Count;
+    }
+    public virtual bool Previewing() { return false; }
+    public virtual bool HasPendingChanges() { return false; }
+    public virtual bool NeedsPoll() { return false; }
+    public virtual bool Poll() { return false; }
+    public virtual bool PollKeepsCoordinates() { return true; }
+    public virtual List<OfficeSourceCell>? PollChangedCells() { return null; }
+
+    public virtual string CellText(int row, int col) { return ""; }
+    public virtual string CellEditText(int row, int col) { return this.CellText(row, col); }
+
+    public virtual bool CellBool(int row, int col) {
+        string low = this.CellText(row, col).Trim().ToLower();
+        return low == "true" || low == "1" || low == "yes" || low == "✓" || low == "是";
+    }
+
+    public virtual double CellReal(int row, int col) {
+        double v = 0.0;
+        if (GridRow.TryParseDouble(this.CellText(row, col), out v)) { return v; }
+        return 0.0;
+    }
+
+    public virtual int CellNum(int row, int col) { return (int)this.CellReal(row, col); }
+
+    public virtual void SetCell(int row, int col, string value) {
+        this.TrySetCell(row, col, value);
+    }
+
+    public virtual bool TrySetCell(int row, int col, string value) { return false; }
+
+    public virtual List<GridRow> FetchRows(int offset, int limit, List<SortSpec> sorts, string quickSearch, out int totalCount) {
+        List<GridRow> result = new List<GridRow>();
+        int total = this.RowCount();
+        totalCount = total;
+        if (offset < 0) { offset = 0; }
+        if (limit <= 0) { limit = 200; }
+        int end = offset + limit;
+        if (end > total) { end = total; }
+        for (int r = offset; r < end; r = r + 1) {
+            GridRow row = new GridRow(r.ToString());
+            for (int c = 0; c < this.Columns.Count; c = c + 1) {
+                row.Set(this.Columns[c].Key, this.CellText(r, c));
+            }
+            result.Add(row);
+        }
+        return result;
+    }
+
+    public GridModel ToGridModel(int maxRows = 0) {
+        GridModel model = new GridModel();
+        for (int c = 0; c < this.Columns.Count; c = c + 1) {
+            model.AddColumn(this.Columns[c]);
+        }
+        int total = this.RowCount();
+        int count = (maxRows > 0 && maxRows < total) ? maxRows : total;
+        for (int r = 0; r < count; r = r + 1) {
+            GridRow row = new GridRow(r.ToString());
+            for (int c = 0; c < this.Columns.Count; c = c + 1) {
+                row.Set(this.Columns[c].Key, this.CellText(r, c));
+            }
+            model.AddRow(row);
+        }
+        model.Refresh();
+        return model;
+    }
+
+    public static bool IsNumericColumn(GridColumn col) {
+        return col.Type == ColumnType.Number || col.Type == ColumnType.Currency
+            || col.Type == ColumnType.Percent || col.Type == ColumnType.Progress;
+    }
+
+    public static int CompareStrings(string a, string b) {
+        string sa = a != null ? a : "";
+        string sb = b != null ? b : "";
+        int n = sa.Length < sb.Length ? sa.Length : sb.Length;
+        for (int i = 0; i < n; i = i + 1) {
+            if (sa[i] != sb[i]) { return sa[i] < sb[i] ? -1 : 1; }
+        }
+        if (sa.Length == sb.Length) { return 0; }
+        return sa.Length < sb.Length ? -1 : 1;
+    }
 }

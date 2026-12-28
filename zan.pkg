@@ -1,15 +1,15 @@
 name = "Zan.Gui.DataTable.Office"
 namespace_root = "Zan.Gui.DataTable.Office"
-version = "1.0.0"
-description = "DataTable adapters for Office workbooks, collaborative editing, XLSX reports and PDF printing"
+version = "2.0.0"
+description = "DataTable v2 adapters for Office workbooks, collaborative editing, paged XLSX, Office pivot tables, XLSX reports and PDF printing"
 author = "Zan Team"
 license = "LicenseRef-Zan-MIT-Custom"
 catalog = "Zan.Gui.DataTable.Office"
 capabilities = ["Clipboard", "File", "Native", "Net"]
 
 [dependencies]
-Zan.Gui = { version = "^1.0.0", source = "github:joyspinch/zan-gui#main" }
-Zan.Gui.DataTable = { version = "^1.0.0", source = "github:joyspinch/zan-gui-datatable#main" }
+Zan.Gui = { version = "^2.0.0", source = "github:joyspinch/zan-gui#main" }
+Zan.Gui.DataTable = { version = "^2.0.0", source = "github:joyspinch/zan-gui-datatable#main" }
 Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
 Zan.Office.Collab = { version = "^1.0.0", source = "github:joyspinch/zan-office-collab#main" }
 Zan.Office.Core = { version = "^1.0.0", source = "github:joyspinch/zan-office-core#main" }

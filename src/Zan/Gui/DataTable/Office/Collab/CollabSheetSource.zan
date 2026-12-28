@@ -1,7 +1,8 @@
 using System;
 using System.Collections.Generic;
-using Zan.Gui.DataTable;
+using Zan.Gui.DataTable.Engine;
 using Zan.Gui.DataTable.Office;
+using Zan.Gui.DataTable.Office.Sources;
 using Zan.Json;
 using Zan.Office.Collab;
 using Zan.Office.Core;
@@ -14,7 +15,7 @@ public class CollabSheetSource : WorkbookSource {
     int seenRemote;
     int seenReject;
     int seenLayout;
-    Sheet seenSheet;
+    Sheet? seenSheet;
     bool keepCoordinates;
     int seenRevision;
     int seenFirstRow;
@@ -22,14 +23,14 @@ public class CollabSheetSource : WorkbookSource {
     int changedSince;
     bool cellsAvailable;
 
-    private void RememberSheet(Sheet sheet) {
+    private void RememberSheet(Sheet? sheet) {
         this.seenSheet = sheet;
         this.seenFirstRow = this.firstRow;
         this.seenLastRow = sheet == null ? -1 : sheet.maxRow;
         this.seenRevision = sheet == null ? 0 : sheet.TrackCellEdits();
     }
 
-    public CollabSheetSource(CollabClientSession client, int id, int start, List<DataColumn> cols)
+    public CollabSheetSource(CollabClientSession client, int id, int start, List<GridColumn> cols)
         : base(null, id, start, cols) {
         this.session = client;
         this.seenRemote = client.remoteChangeSeq;
@@ -38,8 +39,10 @@ public class CollabSheetSource : WorkbookSource {
         this.RememberSheet(this.CurrentSheet());
     }
 
-    public override Sheet CurrentSheet() {
-        if (!CollabPermissionEngine.CanView(this.session.userCtx) || !(this.session.driver is XlsxCollabDriver)) { return null; }
+    public override Sheet? CurrentSheet() {
+        if (!CollabPermissionEngine.CanView(this.session.userCtx) || !(this.session.driver is XlsxCollabDriver)) {
+            return null;
+        }
         XlsxCollabDriver driver = (XlsxCollabDriver)this.session.driver;
         this.book = driver.wb;
         return base.CurrentSheet();
@@ -49,7 +52,7 @@ public class CollabSheetSource : WorkbookSource {
         return this.CurrentSheet() != null && CollabPermissionEngine.CanExport(this.session.userCtx);
     }
 
-    private bool SameCoordinates(Sheet sheet) {
+    private bool SameCoordinates(Sheet? sheet) {
         return sheet == this.seenSheet && this.firstRow == this.seenFirstRow
             && this.seenLayout == this.session.remoteLayoutSeq && this.seenReject == this.session.rejectCount;
     }
@@ -59,7 +62,7 @@ public class CollabSheetSource : WorkbookSource {
     }
 
     public override bool Poll() {
-        Sheet sheet = this.CurrentSheet();
+        Sheet? sheet = this.CurrentSheet();
         this.cellsAvailable = false;
         bool same = this.SameCoordinates(sheet);
         this.keepCoordinates = same && sheet != null;
@@ -74,38 +77,44 @@ public class CollabSheetSource : WorkbookSource {
         return true;
     }
 
-    public override List<SourceCell> PollChangedCells() {
+    public override List<OfficeSourceCell>? PollChangedCells() {
         if (!this.cellsAvailable) { return null; }
-        Sheet sheet = this.CurrentSheet();
+        Sheet? sheet = this.CurrentSheet();
         if (sheet == null || sheet != this.seenSheet || sheet.Revision() != this.seenRevision
             || this.firstRow != this.seenFirstRow) { return null; }
         List<long> keys = sheet.CellEditsSince(this.changedSince);
         if (keys == null) { return null; }
-        List<SourceCell> cells = new List<SourceCell>();
-        foreach (long key in keys) {
+        List<OfficeSourceCell> cells = new List<OfficeSourceCell>();
+        for (int i = 0; i < keys.Count; i = i + 1) {
+            long key = keys[i];
             int row = Sheet.UnpackCellRow(key) - this.firstRow;
             int col = Sheet.UnpackCellCol(key);
-            if (row >= 0 && col < this.columns.Count) { cells.Add(new SourceCell(row, col)); }
+            if (row >= 0 && col < this.Columns.Count) {
+                cells.Add(new OfficeSourceCell(row, col));
+            }
         }
         return cells;
     }
 
-    public override bool SupportsIncrementalOrder() { return true; }
-
     public override bool PollKeepsCoordinates() { return this.keepCoordinates; }
 
-    public override int AtomicClipboardLimit() { return XlsxCellBatch.MaxCells; }
+    public int AtomicClipboardLimit() { return XlsxCellBatch.MaxCells; }
 
-    public override bool TryApplyCells(List<RowEdit> edits) {
+    public bool TryApplyCells(List<CellEditOp> edits) {
         if (edits == null || edits.Count == 0 || edits.Count > XlsxCellBatch.MaxCells) { return false; }
-        Sheet sh = this.CurrentSheet();
+        Sheet? sh = this.CurrentSheet();
         if (sh == null) { return false; }
         XlsxCellBatch batch = new XlsxCellBatch();
-        foreach (RowEdit e in edits) {
-            if (e == null || e.kind != 0 || e.after == null) { return false; }
-            CellValue v = this.EditValue(sh, e.row, e.col, e.after);
-            if (v == null || this.CellEditText(e.row, e.col) != e.before
-                || !batch.Add(this.firstRow + e.row, e.col, v)) { return false; }
+        for (int i = 0; i < edits.Count; i = i + 1) {
+            CellEditOp e = edits[i];
+            int colIdx = -1;
+            for (int c = 0; c < this.Columns.Count; c = c + 1) {
+                if (this.Columns[c].Key == e.ColKey) { colIdx = c; break; }
+            }
+            if (colIdx < 0) { return false; }
+            CellValue? v = this.EditValue(sh, e.RowIndex, colIdx, e.NewValue);
+            if (v == null || this.CellEditText(e.RowIndex, colIdx) != e.OldValue
+                || !batch.Add(this.firstRow + e.RowIndex, colIdx, v)) { return false; }
         }
         CollabOp op = batch.Build(sh.id);
         return op != null && this.Submit(op);
@@ -127,7 +136,6 @@ public class CollabSheetSource : WorkbookSource {
 
     private bool Submit(CollabOp op) {
         int rejects = this.session.rejectCount;
-        // 内存总线可以在 SendEnvelope 返回前就拒绝并回滚本次乐观修改。
         return this.session.SubmitLocalOp(op) && this.session.rejectCount == rejects;
     }
 }

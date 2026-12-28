@@ -1,111 +1,120 @@
 using System;
 using System.Collections.Generic;
-using Zan.Gui;
-using Zan.Gui.Widget;
+using Zan.Gui.Core;
 using Zan.Gui.DataTable.Office.Pivot;
 using Zan.Office.Core;
 
 namespace Zan.Gui.DataTable.Office.Pivot.Slicers;
 
-internal class PivotSliceAction {
-    internal weak OfficePivotSlicer owner;
-    internal void Apply() {
-        OfficePivotSlicer panel = this.owner;
-        if (panel != null) { panel.Apply(); }
-    }
-    internal void Load() {
-        OfficePivotSlicer panel = this.owner;
-        if (panel == null) { return; }
-        if (panel.ItemsBusy) { panel.CancelLoad(); }
-        else { panel.ReloadAsync(); }
-    }
-    internal void Search() {
-        OfficePivotSlicer panel = this.owner;
-        if (panel != null) { panel.SearchAsync(panel.SearchText.GetText()); }
-    }
-    internal void Clear() {
-        OfficePivotSlicer panel = this.owner;
-        if (panel != null) { panel.ClearFilter(); }
-    }
-}
-
-// 候选项来自主表。联动只更新目标定义中同一字段的切片器，不覆盖各自的维度和指标。
-public class OfficePivotSlicer : Flex {
+// 透视切片器（Zan.Gui v2 Node 树实现）：支持多表联动、后台大表候选项扫描与超 1000 项搜索模式。
+public class OfficePivotSlicer : Node {
     private List<OfficePivotTable> tables = new List<OfficePivotTable>();
     private List<int> versions = new List<int>();
-    private PivotInput sheet;
+    private PivotInput? sheet = null;
     private int revision;
     private int field;
     private bool ready;
     private bool overflow;
     private List<string> labels = new List<string>();
-    private PivotScanJob pending;
+    private PivotScanJob? pending = null;
     private List<string> selection = new List<string>();
-    private Flex searchBar = Flex.Row();
-    public Input SearchText = new Input("搜索源数据");
-    public Button SearchButton = new Button("查找");
-    public Button LoadButton = new Button("取消加载");
+
+    private Node searchBar = new Node(NodeKind.Row);
+    public Node SearchText = new Node(NodeKind.Input);
+    public Node SearchButton = new Node(NodeKind.Button);
+    public Node LoadButton = new Node(NodeKind.Button);
+    public Node Title = new Node(NodeKind.Text);
+    public Node Items = new Node(NodeKind.Select);
+    public Node ApplyButton = new Node(NodeKind.Button);
+    public Node ClearButton = new Node(NodeKind.Button);
+    public Node Status = new Node(NodeKind.Text);
+
     public bool WaitForItemsBatch(int timeoutMs) {
         return this.pending == null || this.pending.scan.WaitForBatch(timeoutMs);
     }
     public bool ItemsBusy { get { return this.pending != null; } }
-    public Label Title = new Label("");
-    public SelectBox Items = SelectBox.Multi("全部");
-    public Button ApplyButton = new Button("应用筛选");
-    public Button ClearButton = new Button("清除筛选");
-    public Label Status = new Label("");
 
-    public OfficePivotSlicer(OfficePivotTable table, int field) : base() {
-        this.SetDirectionText("column");
+    public OfficePivotSlicer(OfficePivotTable table, int field) : base(NodeKind.Column) {
         this.Gap = 6;
         this.tables.Add(table);
         this.field = field;
-        this.Items.Filterable(true);
-        this.Items.Clearable(true);
+
+        this.Items.MultiSelect = true;
+        this.Items.Filterable = true;
+        this.Items.Clearable = true;
+        this.Items.Placeholder = "全部";
+
         this.Add(this.Title);
+
         this.searchBar.Gap = 6;
+        this.SearchText.Placeholder = "搜索源数据";
+        this.SearchButton.Text = "查找";
         this.searchBar.Add(this.SearchText);
         this.searchBar.Add(this.SearchButton);
         this.searchBar.Visible = false;
         this.Add(this.searchBar);
+
         this.Add(this.Items);
-        PivotSliceAction action = new PivotSliceAction();
-        action.owner = this;
-        this.SearchText.Submit.Add(action.Search);
-        this.SearchButton.Click.Add(action.Search);
-        this.LoadButton.Click.Add(action.Load);
-        this.ApplyButton.Click.Add(action.Apply);
-        this.ClearButton.Click.Add(action.Clear);
-        Flex buttons = Flex.Row();
+
+        this.ApplyButton.Text = "应用筛选";
+        this.ClearButton.Text = "清除筛选";
+        this.LoadButton.Text = "取消加载";
+        this.LoadButton.Visible = false;
+
+        weak OfficePivotSlicer self = this;
+        this.SearchText.OnSubmit = () => {
+            OfficePivotSlicer? p = self;
+            if (p != null) { p.SearchAsync(p.SearchText.Text); }
+        };
+        this.SearchButton.OnClick = () => {
+            OfficePivotSlicer? p = self;
+            if (p != null) { p.SearchAsync(p.SearchText.Text); }
+        };
+        this.LoadButton.OnClick = () => {
+            OfficePivotSlicer? p = self;
+            if (p == null) { return; }
+            if (p.ItemsBusy) { p.CancelLoad(); }
+            else { p.ReloadAsync(); }
+        };
+        this.ApplyButton.OnClick = () => {
+            OfficePivotSlicer? p = self;
+            if (p != null) { p.Apply(); }
+        };
+        this.ClearButton.OnClick = () => {
+            OfficePivotSlicer? p = self;
+            if (p != null) { p.ClearFilter(); }
+        };
+
+        Node buttons = new Node(NodeKind.Row);
         buttons.Gap = 6;
         buttons.Add(this.ApplyButton);
         buttons.Add(this.ClearButton);
         this.Add(buttons);
-        this.LoadButton.Visible = false;
         this.Add(this.LoadButton);
         this.Add(this.Status);
         this.AutoReload();
     }
 
-    private bool Compatible(PivotTableDef primary, PivotTableDef other) {
+    private bool Compatible(PivotTableDef? primary, PivotTableDef? other) {
         if (primary == null || other == null || this.field < 0 || this.field >= primary.fieldNames.Count) { return false; }
         RangeRef a = primary.sourceRange.Normalized();
         RangeRef b = other.sourceRange.Normalized();
         if (a.minRow != b.minRow || a.maxRow != b.maxRow || a.minCol != b.minCol || a.maxCol != b.maxCol) { return false; }
         int count = 0;
-        foreach (PivotSlicerSpec spec in other.slicers) {
-            if (spec.fieldIndex == this.field) { count = count + 1; }
+        for (int i = 0; i < other.slicers.Count; i = i + 1) {
+            if (other.slicers[i].fieldIndex == this.field) { count = count + 1; }
         }
         if (count > 1) { return false; }
-        PivotGroupSpec x = primary.FindGroup(this.field);
-        PivotGroupSpec y = other.FindGroup(this.field);
+        PivotGroupSpec? x = primary.FindGroup(this.field);
+        PivotGroupSpec? y = other.FindGroup(this.field);
         if (x == null || y == null) { return x == null && y == null; }
         return x.kind == y.kind && x.step == y.step;
     }
 
-    public bool Link(OfficePivotTable other) {
-        if (other == null || !this.Current() || (!this.ready && !this.ItemsBusy && !this.overflow) || !other.CanConfigurePivot()
-            || other.detail.PivotSheet() != this.sheet || !this.Compatible(this.tables[0].GetPivotDefinition(), other.GetPivotDefinition())) {
+    public bool Link(OfficePivotTable? other) {
+        if (other == null || !this.Current() || (!this.ready && !this.ItemsBusy && !this.overflow)
+            || !other.CanConfigurePivot() || other.detail.PivotSheet() != this.sheet
+            || !this.Compatible(this.tables[0].GetPivotDefinition(), other.GetPivotDefinition())) {
             return false;
         }
         if (!this.tables.Contains(other)) {
@@ -115,50 +124,54 @@ public class OfficePivotSlicer : Flex {
         return true;
     }
 
-    public void Unlink(OfficePivotTable other) {
+    public void Unlink(OfficePivotTable? other) {
         for (int i = 1; i < this.tables.Count; i = i + 1) {
-            if (this.tables[i] == other) { this.tables.RemoveAt(i); this.AutoReload(); return; }
+            if (this.tables[i] == other) {
+                this.tables.RemoveAt(i);
+                this.AutoReload();
+                return;
+            }
         }
     }
 
-    private PivotInput CommonSheet() {
-        PivotInput common = null;
-        foreach (OfficePivotTable table in this.tables) {
+    private PivotInput? CommonSheet() {
+        PivotInput? common = null;
+        for (int i = 0; i < this.tables.Count; i = i + 1) {
+            OfficePivotTable table = this.tables[i];
             if (!table.CanConfigurePivot()) { return null; }
-            PivotInput source = table.detail.PivotSheet();
-            if (common != null && common != source) { return null; }
-            common = source;
+            PivotInput? src = table.detail.PivotSheet();
+            if (common != null && common != src) { return null; }
+            common = src;
         }
         return common;
     }
 
     private bool Current() {
-        if (this.sheet != this.CommonSheet() || (this.sheet != null && this.revision != this.sheet.Revision())) { return false; }
+        if (this.sheet != this.CommonSheet() || (this.sheet != null && this.revision != this.sheet.Revision())) {
+            return false;
+        }
+        if (this.versions.Count != this.tables.Count) { return false; }
         for (int i = 0; i < this.tables.Count; i = i + 1) {
             if (this.versions[i] != this.tables[i].PivotConfiguration) { return false; }
         }
         return true;
     }
 
-    public override void Arrange(int x, int y, int width, int height) {
-        if (!this.Current()) { this.AutoReload(); }
-        else if (this.ItemsBusy) { this.PollItems(); }
-        base.Arrange(x, y, width, height);
-    }
-
-    private PivotSlicerSpec Find(PivotTableDef pt) {
-        foreach (PivotSlicerSpec spec in pt.slicers) { if (spec.fieldIndex == this.field) { return spec; } }
+    private PivotSlicerSpec? Find(PivotTableDef pt) {
+        for (int i = 0; i < pt.slicers.Count; i = i + 1) {
+            if (pt.slicers[i].fieldIndex == this.field) { return pt.slicers[i]; }
+        }
         return null;
     }
 
     private void AutoReload() {
         OfficePivotTable table = this.tables[0];
-        this.BeginItems((table.BackgroundPivot || this.App != null) && table.LargeSource(), "", false);
+        this.BeginItems(table.BackgroundPivot && table.LargeSource(), "", false);
     }
 
     public void Reload() { this.BeginItems(false, "", false); }
     public void ReloadAsync() { this.BeginItems(true, "", false); }
-    public void SearchAsync(string text) { this.BeginItems(true, text == null ? "" : text, true); }
+    public void SearchAsync(string text) { this.BeginItems(true, text != null ? text : "", true); }
 
     private void ResetItems() {
         if (this.pending != null) { this.pending.scan.Cancel(); }
@@ -166,125 +179,132 @@ public class OfficePivotSlicer : Flex {
         this.LoadButton.Visible = false;
         this.ready = false;
         this.overflow = false;
-        this.Items.SetOpen(false);
-        this.Items.ClearOptions();
+        this.Items.Expanded = false;
+        this.Items.Items.Clear();
+        this.Items.SelectedIndices.Clear();
         this.labels.Clear();
-        this.Title.Text.Set("");
+        this.Title.Text = "";
     }
 
     public void CancelLoad() {
         if (this.pending == null) { return; }
         this.ResetItems();
         this.selection.Clear();
-        this.SearchText.SetText("");
+        this.SearchText.Text = "";
         this.searchBar.Visible = false;
-        this.LoadButton.SetText("重新加载");
+        this.LoadButton.Text = "重新加载";
         this.LoadButton.Visible = true;
-        this.Status.Text.Set("已取消加载");
-        this.RequestRedraw();
+        this.Status.Text = "已取消加载";
     }
 
     private void BeginItems(bool background, string query, bool search) {
         bool keepDraft = search && this.Current() && (this.ready || this.overflow || this.ItemsBusy);
         if (keepDraft && this.ready) {
             this.selection.Clear();
-            foreach (int index in this.Items.ValueIdxs()) { this.selection.Add(this.labels[index]); }
+            for (int i = 0; i < this.Items.SelectedIndices.Count; i = i + 1) {
+                int idx = this.Items.SelectedIndices[i];
+                if (idx >= 0 && idx < this.labels.Count) { this.selection.Add(this.labels[idx]); }
+            }
         }
         this.ResetItems();
         if (!keepDraft) { this.selection.Clear(); }
-        this.SearchText.SetText("");
+        this.SearchText.Text = "";
         this.searchBar.Visible = false;
         this.versions.Clear();
-        foreach (OfficePivotTable table in this.tables) { this.versions.Add(table.PivotConfiguration); }
+        for (int i = 0; i < this.tables.Count; i = i + 1) { this.versions.Add(this.tables[i].PivotConfiguration); }
         this.sheet = this.CommonSheet();
-        if (this.sheet == null) { this.Status.Text.Set("工作表不可用"); return; }
+        if (this.sheet == null) { this.Status.Text = "工作表不可用"; return; }
         this.revision = this.sheet.Revision();
-        PivotTableDef primary = this.tables[0].GetPivotDefinition();
-        if (primary == null) { this.Status.Text.Set("透视表定义不可用"); return; }
-        foreach (OfficePivotTable table in this.tables) {
-            if (!this.Compatible(primary, table.GetPivotDefinition())) { this.Status.Text.Set("请检查联动范围、字段和分组"); return; }
+        PivotTableDef? primary = this.tables[0].GetPivotDefinition();
+        if (primary == null) { this.Status.Text = "透视表定义不可用"; return; }
+        for (int i = 0; i < this.tables.Count; i = i + 1) {
+            if (!this.Compatible(primary, this.tables[i].GetPivotDefinition())) {
+                this.Status.Text = "请检查联动范围、字段和分组";
+                return;
+            }
         }
-        PivotSlicerSpec spec = this.Find(primary);
-        this.Title.Text.Set(spec != null && spec.title != "" ? spec.title : primary.fieldNames[this.field]);
+        PivotSlicerSpec? spec = this.Find(primary);
+        this.Title.Text = spec != null && spec.title != "" ? spec.title : primary.fieldNames[this.field];
         if (!keepDraft && spec != null) {
-            foreach (string selected in spec.selectedItems) { this.selection.Add(selected); }
+            for (int i = 0; i < spec.selectedItems.Count; i = i + 1) { this.selection.Add(spec.selectedItems[i]); }
         }
-        this.SearchText.SetText(query);
+        this.SearchText.Text = query;
         this.searchBar.Visible = search;
-        this.LoadButton.SetText("取消加载");
+        this.LoadButton.Text = "取消加载";
         this.LoadButton.Visible = background;
-        this.Status.Text.Set("正在加载筛选项…");
+        this.Status.Text = "正在加载筛选项…";
         this.pending = new PivotScanJob(PivotRecordScan.Candidates(this.sheet, primary, this.field, query), background);
         this.PollItems();
-        this.RequestRedraw();
     }
 
     public bool PollItems() {
         if (!this.Current()) {
             this.ResetItems();
             this.selection.Clear();
-            this.SearchText.SetText("");
+            this.SearchText.Text = "";
             this.searchBar.Visible = false;
-            this.Status.Text.Set("数据或设置已变更");
+            this.Status.Text = "数据或设置已变更";
             return false;
         }
         if (this.pending == null) { return this.ready; }
-        if (!this.pending.Advance(this.App)) { return false; }
+        if (!this.pending.Advance(this.tables[0].OnRequestRedraw)) { return false; }
         PivotRecordScan scan = this.pending.scan;
         this.pending = null;
         this.LoadButton.Visible = false;
-        if (scan.Error != "") { this.Status.Text.Set(scan.Error); return false; }
+        if (scan.Error != "") { this.Status.Text = scan.Error; return false; }
         this.labels = scan.Items;
-        // 继续搜索时保留未命中关键词、或被其他筛选暂时排除的已选项。
         Dictionary<string, bool> seen = new Dictionary<string, bool>();
-        foreach (string label in this.labels) { seen.Add(label, true); }
-        foreach (string selected in this.selection) {
-            if (!seen.ContainsKey(selected)) { seen.Add(selected, true); this.labels.Add(selected); }
+        for (int i = 0; i < this.labels.Count; i = i + 1) { seen[this.labels[i]] = true; }
+        for (int i = 0; i < this.selection.Count; i = i + 1) {
+            string sel = this.selection[i];
+            if (!seen.ContainsKey(sel)) { seen[sel] = true; this.labels.Add(sel); }
             if (this.labels.Count > PivotRecordScan.MaxItems) { break; }
         }
         if (this.labels.Count > PivotRecordScan.MaxItems) {
             this.labels.Clear();
             this.overflow = true;
             this.searchBar.Visible = true;
-            this.Status.Text.Set("候选超过 1000 项，请输入更具体的关键词");
-            this.RequestRedraw();
+            this.Status.Text = "候选超过 1000 项，请输入更具体的关键词";
             return false;
         }
-        HashSet<string> selSet = null;
-        if (this.selection.Count > 0) {
-            selSet = new HashSet<string>();
-            for (int si = 0; si < this.selection.Count; si = si + 1) { selSet.Add(this.selection[si]); }
-        }
-        foreach (string label in this.labels) {
-            this.Items.AddOption(label);
-            if (selSet != null && selSet.Contains(label)) { this.Items.SetChecked(this.Items.SelectCount() - 1, true); }
+        for (int i = 0; i < this.labels.Count; i = i + 1) {
+            string label = this.labels[i];
+            this.Items.Items.Add(label);
+            if (this.selection.Contains(label)) {
+                this.Items.SelectedIndices.Add(this.Items.Items.Count - 1);
+            }
         }
         this.ready = true;
-        this.Status.Text.Set(this.labels.Count == 0 ? "未找到匹配项" : "");
-        this.RequestRedraw();
+        this.Status.Text = this.labels.Count == 0 ? "未找到匹配项" : "";
         return true;
     }
 
     public bool ClearFilter() { return this.UpdateTables(new List<int>()); }
-    public bool Apply() { return !this.overflow && this.UpdateTables(this.Items.ValueIdxs()); }
+    public bool Apply() { return !this.overflow && this.UpdateTables(this.Items.SelectedIndices); }
 
     private bool UpdateTables(List<int> checkedItems) {
-        if (!this.Current()) { this.AutoReload(); this.Status.Text.Set("数据或设置已变更，请重新选择"); return false; }
+        if (!this.Current()) {
+            this.AutoReload();
+            this.Status.Text = "数据或设置已变更，请重新选择";
+            return false;
+        }
         if (!this.ready && !this.overflow) { return false; }
-        foreach (int index in checkedItems) {
-            if (index < 0 || index >= this.labels.Count) { return false; }
+        for (int i = 0; i < checkedItems.Count; i = i + 1) {
+            if (checkedItems[i] < 0 || checkedItems[i] >= this.labels.Count) { return false; }
         }
         List<PivotTableDef> updates = new List<PivotTableDef>();
-        foreach (OfficePivotTable table in this.tables) {
-            PivotTableDef pt = table.GetPivotDefinition();
+        for (int i = 0; i < this.tables.Count; i = i + 1) {
+            PivotTableDef? pt = this.tables[i].GetPivotDefinition();
             if (pt == null) { this.AutoReload(); return false; }
-            PivotSlicerSpec spec = this.Find(pt);
+            PivotSlicerSpec? spec = this.Find(pt);
             if (spec == null) {
                 spec = new PivotSlicerSpec(this.field, pt.fieldNames[this.field]);
                 pt.slicers.Add(spec);
             }
             spec.selectedItems.Clear();
-            foreach (int index in checkedItems) { spec.selectedItems.Add(this.labels[index]); }
+            for (int j = 0; j < checkedItems.Count; j = j + 1) {
+                spec.selectedItems.Add(this.labels[checkedItems[j]]);
+            }
             updates.Add(pt);
         }
         bool success = true;
@@ -292,10 +312,22 @@ public class OfficePivotSlicer : Flex {
             OfficePivotTable table = this.tables[i];
             if (!table.SetPivotDefinition(updates[i])) { success = false; }
             this.versions[i] = table.PivotConfiguration;
-            table.RequestRedraw();
         }
-        if (checkedItems.Count == 0) { this.Items.Clear(); this.selection.Clear(); }
-        if (!success || !this.overflow) { this.Status.Text.Set(success ? "" : "请检查联动表的计算错误"); }
+        if (checkedItems.Count == 0) {
+            this.Items.SelectedIndices.Clear();
+            this.selection.Clear();
+        }
+        if (!success || !this.overflow) {
+            this.Status.Text = success ? "" : "请检查联动表的计算错误";
+        }
         return success;
+    }
+
+    public void DisposeBindings() {
+        this.SearchText.OnSubmit = null;
+        this.SearchButton.OnClick = null;
+        this.LoadButton.OnClick = null;
+        this.ApplyButton.OnClick = null;
+        this.ClearButton.OnClick = null;
     }
 }

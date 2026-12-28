@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
-using Zan.Gui.DataTable;
+using System.Threading;
+using Zan.Gui.DataTable.Engine;
+using Zan.Gui.DataTable.Office.Sources;
 
 namespace Zan.Gui.DataTable.Office.Paging;
 
@@ -16,105 +18,135 @@ internal class OrderRecord {
 
 internal class OrderField {
     internal int col;
-    internal DataColumn column;
+    internal GridColumn column;
     internal bool descending;
-    internal bool weekday;
     internal bool text;
     internal int slot;
+
+    internal OrderField(int col, GridColumn column, bool descending, bool text, int slot) {
+        this.col = col;
+        this.column = column;
+        this.descending = descending;
+        this.text = text;
+        this.slot = slot;
+    }
+}
+
+// 后台外部排序协作控制（支持取消和进度汇报）
+[ThreadSafe]
+public class PagedOrderControl {
+    internal AtomicInt cancelled = new AtomicInt(0);
+    internal AtomicInt progress = new AtomicInt(0);
+
+    public bool IsCancelled() { return this.cancelled.Load() != 0; }
+    public int Progress() { return this.progress.Load(); }
+    public void Cancel() { this.cancelled.Store(1); }
+
+    public void Checkpoint(int pct) {
+        if (pct > 0) { this.progress.Store(pct); }
+        if (this.IsCancelled()) { throw new Exception("PagedOrder cancelled"); }
+    }
 }
 
 // 单次按源行序读取所有键。组字段在前，排序字段在后，最后以源行号打破平局。
 internal class PagedOrder {
     internal const int RunRows = 32768;
     internal const long RunBytes = 2097152L;
-    internal BackgroundOrderPlan worker;
+    internal PagedOrderControl? worker = null;
     private int fanIn = 32;
     private List<OrderField> fields = new List<OrderField>();
     private int numbers;
     private int texts;
-    private List<int> ends;
-    private string lastText;
-    private double lastNumber;
+    private List<int>? ends = null;
+    private string lastText = "";
+    private double lastNumber = 0.0;
 
-    private bool AddField(List<DataColumn> columns, int col, bool group, bool descending) {
-        if (col < 0 || col >= columns.Count || DataTable.IsFormula(columns, col)) { return false; }
-        DataColumn c = columns[col];
-        OrderField field = new OrderField();
-        field.col = col;
-        field.column = c;
-        field.descending = descending;
-        field.weekday = group && c.isDate && c.dateGroup == 4;
-        field.text = !c.isDate && !c.isBool && !c.numeric;
-        if (field.text) { field.slot = this.texts; this.texts++; }
-        else { field.slot = this.numbers; this.numbers++; }
-        this.fields.Add(field);
+    private bool AddField(List<GridColumn> columns, int col, bool descending) {
+        if (col < 0 || col >= columns.Count) { return false; }
+        GridColumn c = columns[col];
+        if (c.Type == ColumnType.Computed) { return false; }
+        bool isText = !OfficeSheetSource.IsNumericColumn(c) && c.Type != ColumnType.Bool;
+        int slot = isText ? this.texts : this.numbers;
+        if (isText) { this.texts = this.texts + 1; }
+        else { this.numbers = this.numbers + 1; }
+        this.fields.Add(new OrderField(col, c, descending, isText, slot));
         return true;
     }
 
-    internal bool Configure(List<DataColumn> columns, List<int> groups, List<SortKey> keys) {
-        foreach (int col in groups) {
-            if (!this.AddField(columns, col, true, false)) { return false; }
+    internal bool Configure(List<GridColumn> columns, List<int> groups, List<SortSpec> keys) {
+        for (int i = 0; i < groups.Count; i = i + 1) {
+            if (!this.AddField(columns, groups[i], false)) { return false; }
         }
-        foreach (SortKey key in keys) {
-            if (!this.AddField(columns, key.col, false, key.dir == 2)) { return false; }
+        for (int i = 0; i < keys.Count; i = i + 1) {
+            SortSpec key = keys[i];
+            int colIdx = -1;
+            for (int c = 0; c < columns.Count; c = c + 1) {
+                if (columns[c].Key == key.ColumnKey) { colIdx = c; break; }
+            }
+            if (colIdx < 0 || key.Dir == SortDir.None) { continue; }
+            if (!this.AddField(columns, colIdx, key.Dir == SortDir.Desc)) { return false; }
         }
         if (groups.Count == 1) {
-            DataColumn group = columns[groups[0]];
-            // 日期桶与小数显示文本的分组等价关系不同于数值排序，仍由表格判断边界。
-            if (!group.isDate && (!group.numeric || group.decimals == 0)) { this.ends = new List<int>(); }
+            this.ends = new List<int>();
         }
         return this.fields.Count > 0;
     }
 
-    private long Extract(DataSource src, OrderRecord item) {
-        long bytes = 8L * this.fields.Count;
-        foreach (OrderField field in this.fields) {
-            DataColumn c = field.column;
+    private long Extract(OfficeSheetSource src, OrderRecord item) {
+        long bytes = 8L * (long)this.fields.Count;
+        for (int i = 0; i < this.fields.Count; i = i + 1) {
+            OrderField field = this.fields[i];
+            GridColumn c = field.column;
             int row = item.row;
             int col = field.col;
             if (field.text) {
                 string s = src.CellText(row, col);
                 item.texts[field.slot] = s;
-                bytes += s.Length;
-            } else if (c.isDate) { item.numbers[field.slot] = (double)src.CellDay(row, col, c.dateOrder); }
-            else if (c.isBool) { item.numbers[field.slot] = src.CellBool(row, col) ? 1.0 : 0.0; }
-            else if (c.decimals > 0) { item.numbers[field.slot] = src.CellReal(row, col); }
-            else { item.numbers[field.slot] = (double)src.CellNum(row, col); }
+                bytes = bytes + (long)s.Length;
+            } else if (c.Type == ColumnType.Bool) {
+                item.numbers[field.slot] = src.CellBool(row, col) ? 1.0 : 0.0;
+            } else {
+                item.numbers[field.slot] = src.CellReal(row, col);
+            }
         }
         return bytes;
     }
 
     private bool Before(OrderRecord a, OrderRecord b) {
-        foreach (OrderField field in this.fields) {
+        for (int i = 0; i < this.fields.Count; i = i + 1) {
+            OrderField field = this.fields[i];
             int slot = field.slot;
             int cmp = 0;
-            if (field.text) { cmp = DataTable.CompareStr(a.texts[slot], b.texts[slot]); }
-            else {
+            if (field.text) {
+                cmp = OfficeSheetSource.CompareStrings(a.texts[slot], b.texts[slot]);
+            } else {
                 double x = a.numbers[slot];
                 double y = b.numbers[slot];
-                if (field.weekday) { cmp = DataTable.WeekdayOf((int)x) - DataTable.WeekdayOf((int)y); }
-                if (cmp == 0) { cmp = x < y ? -1 : (x > y ? 1 : 0); }
+                cmp = x < y ? -1 : (x > y ? 1 : 0);
             }
             if (cmp != 0) { return field.descending ? cmp > 0 : cmp < 0; }
         }
         return a.row < b.row;
     }
 
-    // 只移动段内下标，不复制长文本或为每一趟排序重新取值。
-    private void SortRun(OrderFile output, List<int> sorted, List<OrderRecord> items, int[] indices, int[] scratch) {
+    private void SortRun(OrderFile? output, List<int>? sorted, List<OrderRecord> items, int[] indices, int[] scratch) {
         int n = items.Count;
-        for (int i = 0; i < n; i++) { indices[i] = i; }
-        for (int width = 1; width < n; width *= 2) {
+        for (int i = 0; i < n; i = i + 1) { indices[i] = i; }
+        for (int width = 1; width < n; width = width * 2) {
             if (this.worker != null) { this.worker.Checkpoint(0); }
-            for (int start = 0; start < n; start += 2 * width) {
+            for (int start = 0; start < n; start = start + 2 * width) {
                 int mid = Math.Min(n, start + width);
                 int end = Math.Min(n, start + 2 * width);
                 int left = start;
                 int right = mid;
-                for (int i = start; i < end; i++) {
+                for (int i = start; i < end; i = i + 1) {
                     if (right >= end || (left < mid && this.Before(items[indices[left]], items[indices[right]]))) {
-                        scratch[i] = indices[left++];
-                    } else { scratch[i] = indices[right++]; }
+                        scratch[i] = indices[left];
+                        left = left + 1;
+                    } else {
+                        scratch[i] = indices[right];
+                        right = right + 1;
+                    }
                 }
             }
             int[] swap = indices;
@@ -122,30 +154,33 @@ internal class PagedOrder {
             scratch = swap;
         }
         if (output != null) { output.BeginRun(n); }
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < n; i = i + 1) {
             if (this.worker != null && (i & 255) == 0) { this.worker.Checkpoint(0); }
             OrderRecord item = items[indices[i]];
             if (output != null) { output.Write(item); }
-            else { this.Emit(sorted, item); }
+            else if (sorted != null) { this.Emit(sorted, item); }
         }
         items.Clear();
     }
 
-    private void Generate(DataSource src, List<int> order, OrderFile output, List<int> sorted) {
+    private void Generate(OfficeSheetSource src, List<int> order, OrderFile output, List<int> sorted) {
         List<OrderRecord> items = new List<OrderRecord>();
         int capacity = Math.Min(order.Count, PagedOrder.RunRows);
         int[] indices = new int[capacity];
         int[] scratch = new int[capacity];
         long bytes = 0L;
         int processed = 0;
-        foreach (int row in order) {
-            if (this.worker != null && (processed++ & 255) == 0) { this.worker.Checkpoint(15 + 45 * processed / order.Count); }
+        for (int idx = 0; idx < order.Count; idx = idx + 1) {
+            int row = order[idx];
+            processed = processed + 1;
+            if (this.worker != null && (processed & 255) == 0) {
+                this.worker.Checkpoint(15 + 45 * processed / order.Count);
+            }
             OrderRecord item = new OrderRecord(this.numbers, this.texts);
             item.row = row;
             long size = this.Extract(src, item);
-            // 以最长记录估算并发段头的键开销。至少两路才能推进归并。
-            while (this.fanIn > 2 && size * this.fanIn > 8388608L) { this.fanIn /= 2; }
-            bytes += size;
+            while (this.fanIn > 2 && size * (long)this.fanIn > 8388608L) { this.fanIn = this.fanIn / 2; }
+            bytes = bytes + size;
             items.Add(item);
             if (items.Count < order.Count && (items.Count == PagedOrder.RunRows || bytes >= PagedOrder.RunBytes)) {
                 this.SortRun(output, null, items, indices, scratch);
@@ -162,7 +197,7 @@ internal class PagedOrder {
         OrderCursor value = heap[at];
         while (at * 2 + 1 < heap.Count) {
             int child = at * 2 + 1;
-            if (child + 1 < heap.Count && this.Before(heap[child + 1].head, heap[child].head)) { child++; }
+            if (child + 1 < heap.Count && this.Before(heap[child + 1].head, heap[child].head)) { child = child + 1; }
             if (!this.Before(heap[child].head, value.head)) { break; }
             heap[at] = heap[child];
             at = child;
@@ -185,23 +220,24 @@ internal class PagedOrder {
         order.Add(item.row);
     }
 
-    private void Merge(OrderFile input, int start, int end, OrderFile output, List<int> order) {
+    private void Merge(OrderFile input, int start, int end, OrderFile? output, List<int>? order) {
         List<OrderCursor> heap = new List<OrderCursor>();
         int count = 0;
-        for (int i = start; i < end; i++) {
+        for (int i = start; i < end; i = i + 1) {
             heap.Add(new OrderCursor(input, i, this.numbers, this.texts));
-            count += input.runs[i].count;
+            count = count + input.runs[i].count;
         }
         if (output != null) { output.BeginRun(count); }
-        for (int i = heap.Count / 2 - 1; i >= 0; i--) { this.Sift(heap, i); }
+        for (int i = heap.Count / 2 - 1; i >= 0; i = i - 1) { this.Sift(heap, i); }
         int emitted = 0;
         while (heap.Count > 0) {
-            if (this.worker != null && (emitted++ & 255) == 0) {
+            emitted = emitted + 1;
+            if (this.worker != null && (emitted & 255) == 0 && count > 0) {
                 this.worker.Checkpoint(output == null ? 65 + 25 * emitted / count : 60);
             }
             OrderCursor first = heap[0];
             if (output != null) { output.Write(first.head); }
-            else { this.Emit(order, first.head); }
+            else if (order != null) { this.Emit(order, first.head); }
             if (!first.Advance()) {
                 int last = heap.Count - 1;
                 if (last > 0) { heap[0] = heap[last]; }
@@ -214,7 +250,7 @@ internal class PagedOrder {
     private OrderFile MergePass(OrderFile input) {
         OrderFile output = new OrderFile();
         try {
-            for (int i = 0; i < input.runs.Count; i += this.fanIn) {
+            for (int i = 0; i < input.runs.Count; i = i + this.fanIn) {
                 this.Merge(input, i, Math.Min(input.runs.Count, i + this.fanIn), output, null);
             }
             output.Flush();
@@ -225,7 +261,7 @@ internal class PagedOrder {
         }
     }
 
-    internal List<int> Execute(DataSource src, List<int> rows, out List<int> boundaries) {
+    internal List<int> Execute(OfficeSheetSource src, List<int> rows, out List<int>? boundaries) {
         boundaries = null;
         OrderFile input = new OrderFile();
         try {
