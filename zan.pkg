@@ -1,7 +1,7 @@
 name = "Zan.Gui.DataTable.Office"
 namespace_root = "Zan.Gui.DataTable.Office"
 version = "2.0.0"
-description = "DataTable v2 adapters for Office workbooks, collaborative editing, paged XLSX, Office pivot tables, XLSX reports and PDF printing"
+description = "DataTable adapters for Office workbooks, collaborative editing, paged XLSX, Office pivot tables, XLSX reports and PDF printing"
 author = "Zan Team"
 license = "LicenseRef-Zan-MIT-Custom"
 catalog = "Zan.Gui.DataTable.Office"

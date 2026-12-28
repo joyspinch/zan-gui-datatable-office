@@ -6,7 +6,7 @@ using Zan.Office.Core;
 
 namespace Zan.Gui.DataTable.Office.Pivot.Fields;
 
-// 透视字段配置面板（Zan.Gui v2 Node 树实现）：支持行/列/值多选、字段快捷切换、汇总方式与显示方式设置。
+// 透视字段配置面板（Zan.Gui Node 树实现）：支持行/列/值多选、字段快捷切换、汇总方式与显示方式设置。
 public class OfficePivotFields : Node {
     private OfficePivotTable table;
     private int version;

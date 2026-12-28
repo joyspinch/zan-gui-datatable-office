@@ -6,7 +6,7 @@ using Zan.Office.Core;
 
 namespace Zan.Gui.DataTable.Office.Pivot.Slicers;
 
-// 透视切片器（Zan.Gui v2 Node 树实现）：支持多表联动、后台大表候选项扫描与超 1000 项搜索模式。
+// 透视切片器（Zan.Gui Node 树实现）：支持多表联动、后台大表候选项扫描与超 1000 项搜索模式。
 public class OfficePivotSlicer : Node {
     private List<OfficePivotTable> tables = new List<OfficePivotTable>();
     private List<int> versions = new List<int>();

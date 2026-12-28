@@ -46,7 +46,7 @@ internal class ReportOutput {
     }
 }
 
-// 将 DataTable v2 GridModel 导出为可打印 XLSX 报表（保留冻结窗格、列宽、多级分组大纲小计、汇总行与原生条件格式）。
+// 将 DataTable GridModel 导出为可打印 XLSX 报表（保留冻结窗格、列宽、多级分组大纲小计、汇总行与原生条件格式）。
 public static class TableReport {
     static int ReportStyle(Workbook book, bool header) {
         CellStyle style = new CellStyle();
