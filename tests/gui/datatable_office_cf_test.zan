@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using Zan.Gui.DataTable;
+using Zan.Gui.DataTable.Engine;
 using Zan.Gui.DataTable.Office;
 using Zan.Gui.DataTable.Office.Printing;
 using Zan.Office.Core;
@@ -14,69 +14,49 @@ class Program {
     }
 
     static void Main() {
-        List<DataColumn> cols = new List<DataColumn>();
-        cols.Add(DataColumn.Field(DataColumn.Text("Name", 100), "name"));
-        cols.Add(DataColumn.Field(DataColumn.Real("Heat", 90, 2), "heat"));
-        cols.Add(DataColumn.Field(DataColumn.Real("Delta", 90, 2), "delta"));
-        cols.Add(DataColumn.Field(DataColumn.Real("Alert", 90, 2), "alert"));
+        GridModel m = new GridModel();
+        m.AddColumn(new GridColumn("name", "Name", ColumnType.Text, 100));
+        m.AddColumn(new GridColumn("heat", "Heat", ColumnType.Number, 90));
+        m.AddColumn(new GridColumn("delta", "Delta", ColumnType.Number, 90));
+        m.AddColumn(new GridColumn("alert", "Alert", ColumnType.Number, 90));
 
-        List<DataRow> rows = new List<DataRow>();
         for (int i = 0; i < 300; i = i + 1) {
-            DataRow r = new DataRow();
-            r.Push("Row-" + i.ToString());
-            r.Push(Convert.ToString(i + 1));
-            r.Push(Convert.ToString(i - 50));
-            r.Push(Convert.ToString(i == 10 ? 999 : i));
-            rows.Add(r);
+            GridRow r = new GridRow("r" + i.ToString())
+                .Set("name", "Row-" + i.ToString())
+                .Set("heat", (i + 1).ToString())
+                .Set("delta", (i - 50).ToString())
+                .Set("alert", (i == 10 ? 999 : i).ToString());
+            m.AddRow(r);
         }
-        RowListSource src = new RowListSource(rows);
-        DataTableState st = new DataTableState();
-        DataTable.EnsureInit(st, cols, src);
 
-        // 2-color ColorScale on 300 distinct values -> 64-stop quantization must cap style explosion
-        ColumnCfRule cs = ColumnCfRule.Create();
-        cs.mode = 2;
-        cs.color = DataTable.Rgb(248, 105, 107);
-        cs.color2 = DataTable.Rgb(99, 190, 123);
-        DataTable.SetCfRule(st, 1, cs);
+        // 3-color ColorScale on 300 distinct values -> 64-stop quantization must cap style explosion
+        m.AddCfRule(CfRule.ColorScale("heat", unchecked((int)0xFFF8696B), unchecked((int)0xFFFFEB84), unchecked((int)0xFF63BE7B)));
 
         // DataBar with negative & positive values
-        ColumnCfRule db = ColumnCfRule.Create();
-        db.mode = 1;
-        db.color = DataTable.Rgb(46, 106, 219);
-        DataTable.SetCfRule(st, 2, db);
+        m.AddCfRule(CfRule.DataBar("delta", unchecked((int)0xFF2E6ADB)));
 
-        // Decorated Highlight rule: bold + italic + strikeout + left accent border
-        ColumnCfRule hi = ColumnCfRule.Create();
-        hi.mode = 3;
-        hi.valA = 500.0;
-        hi.hasReal = true;
-        hi.stylePreset = 1;
-        hi.bold = true;
-        hi.italic = true;
-        hi.strikeout = true;
-        hi.borderMode = 1;
-        DataTable.SetCfRule(st, 3, hi);
+        // Highlight rule: bold + bg + fg
+        m.AddCfRule(CfRule.HighlightGt("alert", 500.0, unchecked((int)0xFFFEE2E2), unchecked((int)0xFF991B1B), true));
+        m.Refresh();
 
-        DataTable.Recompute(st, cols, src);
-
-        Workbook report = TableReport.Create(st, cols, src);
+        Workbook? report = TableReport.Create(m);
         if (report == null) { throw new Exception("report created"); }
         Assert(report.styles.Count < 150, "color scale 64-stop quantization capped styles, got " + report.styles.Count.ToString());
 
-        Sheet sh = report.SheetAt(0);
+        Sheet? sh = report.SheetAt(0);
         if (sh == null) { throw new Exception("report sheet"); }
         // Row 10 in source is row 11 in sheet (row 0 is header)
-        CellStyle hitStyle = report.styles.Get(sh.GetStyleId(11, 3));
-        Assert(hitStyle != null && hitStyle.bold && hitStyle.italic && hitStyle.strikeout, "baked bold/italic/strikeout");
-        Assert(hitStyle.borderLeft == BorderStyle.Medium, "baked left accent border");
+        CellStyle? hitStyle = report.styles.Get(sh.GetStyleId(11, 3));
+        Assert(hitStyle != null && hitStyle.bold, "baked bold on alert hit");
+        Assert(sh.condFormats != null && sh.condFormats.Count == 3, "condFormats exported");
 
-        string basePath = "_scratch/zan_office_cf_test_" + Environment.ProcessId.ToString();
-        string xlsxPath = basePath + ".xlsx";
-        string pdfPath = basePath + ".pdf";
+        string dir = "/tmp/zan_office_cf_" + Environment.ProcessId.ToString();
+        Directory.CreateDirectory(dir);
+        string xlsxPath = dir + "/report.xlsx";
+        string pdfPath = dir + "/report.pdf";
         string err = "";
         try {
-            Assert(TableReport.SaveXlsx(st, cols, src, xlsxPath, null, out err), "SaveXlsx failed: " + err);
+            Assert(TableReport.SaveXlsx(m, xlsxPath, null, out err), "SaveXlsx failed: " + err);
             Assert(File.Exists(xlsxPath) && File.ReadAllBytes(xlsxPath).Length > 1000, "xlsx non-empty");
             Assert(TablePrint.SavePdf(report, pdfPath, out err), "SavePdf failed: " + err);
             byte[] pdfBytes = File.ReadAllBytes(pdfPath);
@@ -86,6 +66,7 @@ class Program {
         } finally {
             if (File.Exists(xlsxPath)) { File.Delete(xlsxPath); }
             if (File.Exists(pdfPath)) { File.Delete(pdfPath); }
+            if (Directory.Exists(dir)) { Directory.Delete(dir); }
         }
         Console.WriteLine("datatable_office_cf_ok");
     }
