@@ -5,15 +5,6 @@ using Zan.Office.Core;
 
 namespace Zan.Gui.DataTable.Office.Sources;
 
-public class OfficeSourceCell {
-    public int Row;
-    public int Col;
-
-    public OfficeSourceCell(int row, int col) {
-        this.Row = row;
-        this.Col = col;
-    }
-}
 
 // 明细控件的行偏移、列配置不改变透视源的绝对坐标。源关闭或访问权失效时返回 null。
 public abstract class OfficeSheetSource : IDataSource {

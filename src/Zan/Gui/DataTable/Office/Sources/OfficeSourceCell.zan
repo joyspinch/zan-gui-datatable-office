@@ -1,0 +1,12 @@
+
+namespace Zan.Gui.DataTable.Office.Sources;
+
+public class OfficeSourceCell {
+    public int Row;
+    public int Col;
+
+    public OfficeSourceCell(int row, int col) {
+        this.Row = row;
+        this.Col = col;
+    }
+}
