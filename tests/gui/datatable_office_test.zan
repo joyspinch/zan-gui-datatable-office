@@ -249,7 +249,9 @@ class Program {
             boolCol.Editable = true;
             cols.Add(boolCol);
 
-            using (PagedSheet ps = PagedSheet.Open(path, 0)) {
+            PagedSheet? psOpt = PagedSheet.Open(path, 0);
+            Check(psOpt != null, "open paged sheet");
+            using (PagedSheet ps = psOpt!) {
                 PagedSheetSource src = new PagedSheetSource(ps, 1, cols);
                 Check(src.RowCount() == 199, "paged row count");
                 Check(src.CellText(0, 0) == "B", "paged cell text");
