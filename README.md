@@ -104,7 +104,7 @@ DataTableControl table = new DataTableControl(columns, source);
 
 `工作簿内存基准` (`github:joyspinch/zan-lang`: `tests/perf/gui/datatable_workbook_memory.zan`) 接受行数、列数及可选的新文件路径。分别用 `1000000 2` 和 `125000 16` 独立运行，对比同为 200 万格时的进程峰值工作集。使用 `100000 4 _scratch/roundtrip.xlsx` 还会保存工作簿并逐行核对文件中的值。回读时源工作簿仍驻留内存，第一列交替使用两个字符串，其他列为数字。大量唯一文本会额外占用字符串池。
 
-`CollabSheetSource` 通过 `CollabClientSession.SubmitLocalOp` 提交单格 `xlsx.set_cell` 或批量 `xlsx.set_cells`，本地接受后由原会话排队、发送和处理服务端确认。宿主通过 `Zan.Office.Collab.Net` 管理传输连接和重连。在启动传输前调用 `session.AttachOutbox(store)` 可启用`重启后恢复待发编辑` (`github:joyspinch/zan-office-collab`: `README.md#重启后恢复待发编辑`)，首次入房完成后再启用表格编辑。控件在窗口事件循环结束时检查数据变更和拒绝，准备帧时也会检查。会话回调和源读取应在同一线程串行执行。复制和导出要求用户拥有导出权限。
+`CollabSheetSource` 通过 `CollabClientSession.SubmitLocalOp` 提交单格 `xlsx.set_cell` 或批量 `xlsx.set_cells`，本地接受后由原会话排队、发送和处理服务端确认。宿主通过 `Zan.Collab`（`CollabLiveSession` + `CollabAuthGate`）与 `CollabWireBridge` 管理统一授权与传输重连。在启动传输前调用 `session.AttachOutbox(store)` 可启用`重启后恢复待发编辑` (`github:joyspinch/zan-office-collab`: `README.md#重启后恢复待发编辑`)，首次入房完成后再启用表格编辑。控件在窗口事件循环结束时检查数据变更和拒绝，准备帧时也会检查。会话回调和源读取应在同一线程串行执行。复制和导出要求用户拥有导出权限。
 
 使用 `InMemoryCollabBus` 时，`CollabServerRoom` 可以在同一次调用中确认或拒绝编辑，拒绝的操作不会进入表格撤销历史。WebSocket 连接上的确认通常稍后到达，宿主可读取 `pendingQueue`、`rejectCount` 与 `lastError` 提示同步状态。表格撤销会作为新的反向修改提交给会话，同一操作只应由一个撤销入口处理。
 
